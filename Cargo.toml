@@ -1,0 +1,21 @@
+[package]
+name = "feuillet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "A wgpu-rendered PDF viewer for embedding in other apps"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/maxz411/feuillet"
+keywords = ["pdf", "wgpu", "viewer", "vello"]
+categories = ["graphics", "rendering"]
+
+[dependencies]
+hayro-interpret = "0.10.0"
+# The host app picks the wgpu backends; vello only asks for what it needs.
+vello = { version = "0.12.1", default-features = false, features = ["wgpu"] }
+
+[dev-dependencies]
+pollster = "1.0.3"
+png = "0.18.1"
+wgpu = "30.0.2"
+winit = "0.30.13"
