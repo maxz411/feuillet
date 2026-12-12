@@ -304,6 +304,12 @@ fn gpu_frames() {
     let mixed = render(&mut v);
     assert_eq!(one[edge], mixed[edge]);
     assert!(one == mixed);
+    // A prior Normal draw in the same clip need not cover the blend's backdrop.
+    v.open(from_content(
+        "1 0 0 rg 0 684 128 128 re f q 0 812 m 128 812 l 0 684 l h W n 0 g 0 684 2 2 re f /M gs 0 0 1 rg 0 684 128 128 re f Q",
+    ));
+    let inside = (128 * 40 + 40) * 4;
+    assert_eq!(&render(&mut v)[inside..][..4], &[0, 0, 0, 255]);
     v.open(from_content(EMPTY));
     assert!(render(&mut v).iter().all(|&x| x == 255));
     v.open(document());

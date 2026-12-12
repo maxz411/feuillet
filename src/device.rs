@@ -616,10 +616,15 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
                 return;
             };
             self.record_blend(mode);
-            // A plain Vello clip layer discards the backdrop in boundary tiles
-            // (vello#1198). Blend the clipped source with the parent instead.
-            self.scene
-                .push_layer(rule, mix(mode), 1., Affine::IDENTITY, &outline);
+            if mode == BlendMode::Normal {
+                // Preserve the destination on interior tiles for mixed operations.
+                self.scene.push_clip_layer(rule, Affine::IDENTITY, &outline);
+            } else {
+                // On boundary tiles a plain Vello clip discards the backdrop
+                // (vello#1198). Blend the clipped source with the parent there.
+                self.scene
+                    .push_layer(rule, mix(mode), 1., Affine::IDENTITY, &outline);
+            }
             self.scene.append(&source, None);
             self.scene.pop_layer();
         }
