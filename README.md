@@ -69,7 +69,7 @@ Both viewers have `open(document)`, `go_to(index)`, `page()` and `page_count()`.
 
 For solid paths and text, [Vello](https://github.com/linebender/vello) computes analytic edge coverage in horizontal bands. Native builds process the bands in parallel. The GPU composites runs of coverage in paint order, and the CPU can blend them directly into memory. Vertical scrolling reuses bands at matching document coordinates and pixel scale. Stationary frames reuse the completed output. A zoom invalidates every old band.
 
-Pages with images, masks, pattern paints, stroked text or complex blending use the full Vello GPU renderer or Hayro's software renderer. A successful call draws all visible pages. No page is left blank to hit a deadline. Native viewers read ahead on a worker. Cold pages and complex scenes can block a frame. Browser builds do the work on the calling thread.
+Pages with images, masks, pattern paints, stroked text or complex blending use the full Vello GPU renderer or Hayro's software renderer. In software, pages with stroked text use the original outlines for both the stroke and fill so their edges stay aligned. A successful call draws all visible pages. No page is left blank to hit a deadline. Native viewers read ahead on a worker. Cold pages and complex scenes can block a frame. Browser builds do the work on the calling thread.
 
 ## Examples and checks
 
@@ -82,7 +82,7 @@ cargo test --release --test frames
 cargo test --release --test frames -- --include-ignored  # needs a GPU
 ```
 
-The window supports mouse wheel, arrow keys, Page Up and Page Down, Home and End. Zoom with the buttons, pinch, Ctrl and the wheel or + and -. Press 0 to fit the width. The PNG example takes a one-based page number and pixels per point.
+The window supports mouse wheel, arrow keys, Page Up and Page Down, Home and End. Zoom with the buttons, pinch, Ctrl and the wheel or + and -. Press 0 to fit the width. Tab moves focus between the page and zoom buttons. Enter or Space activates a focused button. The PNG example takes a one-based page number and pixels per point.
 
 The frame benchmark takes a backend, a one-based starting page and pixels per point. It times complete 3840×2160 frames paced at 120 Hz. It reports startup separately and counts each moving frame over 8.33 ms. GPU timing includes a queue wait on the low-power adapter. Neither measurement includes the host's display pass or monitor refresh. Performance varies with page content, viewport, system load and hardware. The frame tests compare the first result after each gesture with a cold render reached through the same input sequence.
 

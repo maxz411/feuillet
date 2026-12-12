@@ -493,6 +493,21 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
     }
 }
 
+// Form XObjects pass their transformed BBox as a path. Accept exactly one
+// contour with four alternating nonzero edges, including reversed winding.
+pub(crate) fn rectangle(path: &BezPath) -> Option<Rect> {
+    use vello::kurbo::PathEl::{ClosePath, LineTo, MoveTo};
+    let [MoveTo(a), LineTo(b), LineTo(c), LineTo(d), end @ ..] = path.elements() else {
+        return None;
+    };
+    if !matches!(end, [ClosePath]) && !matches!(end,[LineTo(p)] | [LineTo(p),ClosePath] if p==a) {
+        return None;
+    }
+    let horizontal = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+    let vertical = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+    (a.x != c.x && a.y != c.y && (horizontal || vertical)).then(|| Rect::from_points(*a, *c))
+}
+
 impl<'a> Device<'a> for SceneDevice<'_, 'a> {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
         let (fill, stroke_props) = match draw_mode {
@@ -516,6 +531,10 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        if let Some(rect) = rectangle(&clip_path.path) {
+            self.push_clip_rect(&rect);
+            return;
+        }
         self.scene
             .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);

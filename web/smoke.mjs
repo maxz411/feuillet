@@ -29,7 +29,13 @@ function pdf(mediaBox = "100 100") {
 
 const browser = await chromium.launch({
   channel: "chrome",
-  args: ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
+  args: [
+    "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
+    // Use a single software Vulkan implementation in headless Linux CI.
+    ...(process.platform === "linux" ? [
+      "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface",
+    ] : []),
+  ],
 });
 try {
   const page = await browser.newPage();
@@ -65,6 +71,7 @@ try {
       const gpu = canvas?.getContext("webgpu");
       const config = gpu?.getConfiguration();
       if (gpu) {
+        config.device.lost.then(({reason, message}) => console.log("Device lost", reason, message));
         config.device.addEventListener("uncapturederror", (event) => {
           throw new Error(event.error.message);
         });

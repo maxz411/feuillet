@@ -15,26 +15,33 @@ fn document() -> Document {
         ));
     }
     page.push_str("1 0 0 RG 0.4 w 0 7 m 90 320 12 628 345 743 c S");
-    from_content(&page)
+    pdf(&page, &page)
 }
 
 fn from_content(page: &str) -> Document {
+    pdf(page, "")
+}
+
+fn pdf(page: &str, next: &str) -> Document {
     let mut pdf = "%PDF-1.7\n".to_string();
+    let form = "/M gs 0 0 1 rg 0 0 128 128 re f";
     let objects=[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 812] /Resources << /ExtGState << /M << /BM /Multiply >> >> /Font << /F 6 0 R >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 812] /Resources << /XObject << /X 7 0 R >> /ExtGState << /M << /BM /Multiply >> >> /Font << /F 6 0 R >> >> >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 405 812] /Contents 5 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 405 812] /Contents 8 0 R >>".into(),
         format!("<< /Length {} >>\nstream\n{page}\nendstream",page.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 50.5 128] /Resources << /ExtGState << /M << /BM /Multiply >> >> >> /Length {} >>\nstream\n{form}\nendstream",form.len()),
+        format!("<< /Length {} >>\nstream\n{next}\nendstream",next.len()),
     ];
-    let mut xref = "xref\n0 7\n0000000000 65535 f \n".to_string();
+    let mut xref = "xref\n0 9\n0000000000 65535 f \n".to_string();
     for (i, object) in objects.iter().enumerate() {
         xref.push_str(&format!("{:010} 00000 n \n", pdf.len()));
         pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
     }
     pdf.push_str(&format!(
-        "{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+        "{xref}trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
         pdf.len()
     ));
     Document::new(pdf.into_bytes()).unwrap()
@@ -100,6 +107,29 @@ const CLIP: &str =
     "q 0 812 m 128 812 l 0 684 l h W n 0 g 0 684 128 128 re f 1 0 0 rg 0 684 128 128 re f Q";
 const BLEND: &str =
     "1 0 0 rg 0 684 128 128 re f q 0 684 50.5 128 re W n /M gs 0 0 1 rg 0 684 128 128 re f Q";
+
+const FORM: &str = "1 0 0 rg 0 684 128 128 re f q 1 0 0 1 0 684 cm /X Do Q";
+const EMPTY: &str = "/M gs 0 812 m 128 812 l h 0 684 m 128 684 l h W n 0 g 0 684 128 128 re f";
+
+#[test]
+fn page_gap_after_full_renderer() {
+    let mut v = CpuViewer::new(from_content(BLEND));
+    v.resize(128, 512);
+    v.zoom_to(16., Point::ZERO);
+    let bottom = 812. * 16.;
+    v.scroll_by(Vec2::new(2000., bottom - 320.));
+    v.render().unwrap();
+    v.scroll_by(Vec2::new(0., 320.));
+    let pixels = v.render().unwrap();
+    assert_eq!(&pixels[192 * 128 * 4..][..4], &[255; 4]);
+    assert!(
+        pixels[..192 * 128 * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [82, 82, 82, 255])
+    );
+}
 
 fn check_clip(pixels: &[u8]) {
     let pixel = |x: usize| &pixels[(128 * 25 + x) * 4..][..4];
@@ -190,6 +220,10 @@ fn gpu_frames() {
     check_clip(&render(&mut v));
     v.open(from_content(BLEND));
     check_blend(&render(&mut v));
+    v.open(from_content(FORM));
+    check_blend(&render(&mut v));
+    v.open(from_content(EMPTY));
+    assert!(render(&mut v).iter().all(|&x| x == 255));
     v.open(document());
     compare(
         v,

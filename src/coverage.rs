@@ -28,7 +28,7 @@ pub(crate) static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> =
     std::sync::LazyLock::new(|| {
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(8);
+            .min(16);
         rayon::ThreadPoolBuilder::new()
             .num_threads(workers)
             .thread_name(|i| format!("feuillet-{i}"))
@@ -41,7 +41,7 @@ pub(crate) struct Coverage {
     pub size: (u32, u32),
     pub complex: Vec<(usize, Rect, bool)>,
     pub bands: Vec<Band>,
-    previous: Option<(u32, f64, f64, bool)>,
+    previous: Option<(u32, f64, f64, Option<usize>)>,
     pub white: bool,
 }
 
@@ -53,8 +53,14 @@ impl Coverage {
         self.size = (w, h);
         self.complex.clear();
         let viewport = Rect::new(0., 0., w.into(), h.into());
-        self.white = matches!(request.visible.as_slice(),[(_,sheet)] if sheet.intersect(viewport).area()>viewport.area()/2.);
-        let key = (w, request.zoom, request.origin.x, self.white);
+        // When paper is the clear color, a simple page paints the gap itself.
+        // A complex page leaves those bands empty for the full renderer.
+        let paper = match request.visible.as_slice() {
+            [(i, sheet)] if sheet.intersect(viewport).area() > viewport.area() / 2. => Some(*i),
+            _ => None,
+        };
+        self.white = paper.is_some();
+        let key = (w, request.zoom, request.origin.x, paper);
         let reusable = self.previous.replace(key) == Some(key);
         let mut old = std::mem::take(&mut self.bands);
         let first = (-request.origin.y / ROWS as f64).floor() * ROWS as f64;
@@ -135,6 +141,17 @@ impl Band {
     fn clip(&mut self, start: usize, shape: &Draw<'_>, shift: Affine, local: Affine) {
         if self.runs.len() == start {
             return;
+        }
+        if let Draw::Rect(r) = shape {
+            let (w, h) = self.size;
+            let band = Rect::from_origin_size((0., self.top as f64), (f64::from(w), f64::from(h)));
+            if r.contains_rect(band) {
+                return;
+            }
+            if r.intersect(band).is_zero_area() {
+                self.runs.truncate(start);
+                return;
+            }
         }
         self.clips.reset();
         match shape {

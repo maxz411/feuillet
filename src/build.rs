@@ -131,6 +131,10 @@ impl<'a> Device<'a> for Page {
         }
     }
     fn push_clip_path(&mut self, clip: &ClipPath) {
+        if let Some(rect) = crate::device::rectangle(&clip.path) {
+            self.push_clip_rect(&rect);
+            return;
+        }
         self.ops
             .push(Op::Clip(clip.path.clone(), fill_rule(clip.fill)));
     }

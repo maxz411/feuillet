@@ -220,25 +220,18 @@ pub type Viewer = Viewport<Gpu>;
 /// GPU resources owned by a [`Viewer`].
 pub struct Gpu {
     compositor: Compositor,
-    renderer: Renderer,
+    renderer: Option<Renderer>,
     frame: Option<wgpu::Texture>,
     complex: std::collections::HashMap<usize, (f64, Scene)>,
 }
 
 impl Viewer {
     pub fn new(device: &wgpu::Device, document: Document) -> Result<Self, vello::Error> {
-        let renderer = Renderer::new(
-            device,
-            RendererOptions {
-                antialiasing_support: AaSupport::area_only(),
-                ..Default::default()
-            },
-        )?;
         Ok(Self::with_backend(
             document,
             Gpu {
                 compositor: Compositor::new(device),
-                renderer,
+                renderer: None,
                 frame: None,
                 complex: Default::default(),
             },
@@ -295,7 +288,19 @@ impl Viewer {
                     .or_insert_with(|| (zoom, self.document.page_scene(index, zoom)));
                 scene.append(drawing, Some(onto));
             }
-            self.backend.renderer.render_to_texture(
+            // Defer the compute shaders until a page needs compositing beyond
+            // solid fills. This also keeps WebGPU startup off the first text frame.
+            let renderer = match &mut self.backend.renderer {
+                Some(renderer) => renderer,
+                slot @ None => slot.insert(Renderer::new(
+                    device,
+                    RendererOptions {
+                        antialiasing_support: AaSupport::area_only(),
+                        ..Default::default()
+                    },
+                )?),
+            };
+            renderer.render_to_texture(
                 device,
                 queue,
                 &scene,
