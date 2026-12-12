@@ -284,6 +284,20 @@ fn gpu_frames() {
         assert!(pixel(102)[0].abs_diff(128) <= 2 && pixel(102)[2] == 0);
         assert_eq!(pixel(103), &[255, 0, 0, 255]);
     }
+    // A shared antialiased clip must not darken every time black overprints black.
+    let mut clipped = |count| {
+        let fills = "0 684 128 128 re f ".repeat(count);
+        v.open(from_content(&format!(
+            "q 0 812 m 128 812 l 0 684 l h W n /M gs 0 g {fills} Q"
+        )));
+        render(&mut v)
+    };
+    let one = clipped(1);
+    let two = clipped(2);
+    let edge = (128 * 25 + 102) * 4;
+    assert!(one[edge].abs_diff(128) <= 2);
+    assert_eq!(one[edge], two[edge]);
+    assert!(one == two);
     v.open(from_content(EMPTY));
     assert!(render(&mut v).iter().all(|&x| x == 255));
     v.open(document());

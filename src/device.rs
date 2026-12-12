@@ -167,6 +167,7 @@ fn brush(pixels: Blob<u8>, width: u32, height: u32, quality: ImageQuality) -> Im
 struct Clip {
     bounds: Rect,
     path: Option<(Fill, BezPath)>,
+    blend: BlendMode,
 }
 
 pub(crate) struct SceneDevice<'s, 'a> {
@@ -181,7 +182,7 @@ pub(crate) struct SceneDevice<'s, 'a> {
     /// Clips opened inside the current transparency group start here.
     clip_start: usize,
     /// The soft mask of each open transparency group.
-    groups: Vec<(Option<SoftMask<'a>>, usize, BlendMode)>,
+    groups: Vec<(Option<SoftMask<'a>>, usize)>,
 }
 
 impl<'s, 'a> SceneDevice<'s, 'a> {
@@ -273,13 +274,14 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             self.apply_mask(mask);
         }
         if layer {
-            self.change_layer(props.blend_mode, Scene::pop_layer);
+            self.scene.pop_layer();
         }
     }
 
     /// Mask each draw separately, then blend the masked source into its actual backdrop.
     /// Keep the layer's own edges outside the antialiased outline, except at a real clip.
     fn push_layer(&mut self, blend: BlendMode, masked: bool, area: Rect, cut: bool) -> bool {
+        let blend = self.clip_blend(blend);
         if !masked && blend == BlendMode::Normal && !cut {
             return false;
         }
@@ -288,7 +290,8 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             .inflate(1.0 / self.scale, 1.0 / self.scale)
             .intersect(bounds);
         if masked || blend != BlendMode::Normal {
-            self.begin_layer(blend, 1., layer);
+            self.scene
+                .push_layer(Fill::NonZero, mix(blend), 1., Affine::IDENTITY, &layer);
         } else {
             self.scene
                 .push_clip_layer(Fill::NonZero, Affine::IDENTITY, &layer);
@@ -296,36 +299,43 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
         true
     }
 
-    // Vello clears the backdrop in boundary tiles of push_clip_layer (vello#1198).
-    // Move the active clip stack inside the source, then composite the clipped
-    // source against the parent. Keep any enclosing group outside this scope.
-    fn change_layer(&mut self, mode: BlendMode, change: impl FnOnce(&mut Scene)) {
-        if mode == BlendMode::Normal {
-            change(self.scene);
-            return;
+    // Vello clears the backdrop in boundary tiles of a clip layer (vello#1198).
+    // Blend the clipped source into that backdrop instead. Associative operations
+    // can share a layer, so their common edge is antialiased only once. Other
+    // modes need the accumulated backdrop for each operation.
+    fn clip_blend(&mut self, mode: BlendMode) -> BlendMode {
+        let shared = matches!(
+            mode,
+            BlendMode::Normal | BlendMode::Multiply | BlendMode::Screen
+        );
+        let clips = &mut self.clips[self.clip_start..];
+        if !shared && !clips.iter().any(|clip| clip.path.is_some()) {
+            return mode;
         }
-        let paths = self.clips[self.clip_start..]
+        // Reopen only paths whose mode changes and any paths inside them.
+        if let Some(start) = clips
             .iter()
-            .filter_map(|clip| clip.path.as_ref());
-        for _ in paths.clone() {
-            self.scene.pop_layer();
+            .position(|clip| clip.path.is_some() && (!shared || clip.blend != mode))
+        {
+            let changed = &mut clips[start..];
+            for clip in changed.iter() {
+                if clip.path.is_some() {
+                    self.scene.pop_layer();
+                }
+            }
+            for clip in changed {
+                if let Some((rule, path)) = &clip.path {
+                    clip.blend = mode;
+                    if mode == BlendMode::Normal {
+                        self.scene.push_clip_layer(*rule, Affine::IDENTITY, path);
+                    } else {
+                        self.scene
+                            .push_layer(*rule, mix(mode), 1., Affine::IDENTITY, path);
+                    }
+                }
+            }
         }
-        change(self.scene);
-        for (fill, path) in paths {
-            self.scene.push_clip_layer(*fill, Affine::IDENTITY, path);
-        }
-    }
-
-    fn begin_layer(&mut self, blend: BlendMode, opacity: f32, bounds: Rect) {
-        self.change_layer(blend, |scene| {
-            scene.push_layer(
-                Fill::NonZero,
-                mix(blend),
-                opacity,
-                Affine::IDENTITY,
-                &bounds,
-            )
-        });
+        if shared { mode } else { BlendMode::Normal }
     }
 
     fn paint(
@@ -580,6 +590,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
             .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
         self.clips.push(Clip {
+            blend: BlendMode::Normal,
             bounds: inside,
             path: Some((fill_rule(clip_path.fill), clip_path.path.clone())),
         });
@@ -592,6 +603,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         // Vello clip layers isolate these draws, even at fully covered pixels.
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
         self.clips.push(Clip {
+            blend: BlendMode::Normal,
             bounds: inside.intersect(*rect),
             path: None,
         });
@@ -611,18 +623,25 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         _isolated: bool,
         _knockout: bool,
     ) {
-        self.begin_layer(blend_mode, opacity, self.bounds);
-        self.groups.push((mask, self.clip_start, blend_mode));
+        let blend = self.clip_blend(blend_mode);
+        self.scene.push_layer(
+            Fill::NonZero,
+            mix(blend),
+            opacity,
+            Affine::IDENTITY,
+            &self.bounds,
+        );
+        self.groups.push((mask, self.clip_start));
         self.clip_start = self.clips.len();
     }
 
     fn pop_transparency_group(&mut self) {
-        if let Some((mask, start, mode)) = self.groups.pop() {
+        if let Some((mask, start)) = self.groups.pop() {
             if let Some(mask) = mask {
                 self.apply_mask(&mask);
             }
             self.clip_start = start;
-            self.change_layer(mode, Scene::pop_layer);
+            self.scene.pop_layer();
         }
     }
 
@@ -726,12 +745,15 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
                                 soft_mask: None,
                                 blend_mode: BlendMode::Normal,
                             };
+                            let start = self.clip_start;
+                            self.clip_start = self.clips.len();
                             self.draw(
                                 &frame.to_path(0.1),
                                 props.transform,
                                 &pattern,
                                 &Style::Fill(Fill::NonZero),
                             );
+                            self.clip_start = start;
                             self.scene.push_layer(
                                 Fill::NonZero,
                                 peniko::BlendMode::new(Mix::Normal, Compose::DestIn),
@@ -754,7 +776,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
             self.apply_mask(mask);
         }
         if layer {
-            self.change_layer(props.blend_mode, Scene::pop_layer);
+            self.scene.pop_layer();
         }
     }
 }
