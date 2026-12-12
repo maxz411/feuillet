@@ -91,7 +91,7 @@ The frame benchmark takes a backend, a one-based starting page and pixels per po
 - Drawing only. There is no text selection, search, link activation, form editing or password entry.
 - The entire PDF stays in memory. The layout is one centered column with fixed gaps. Zoom ranges from 0.05 to 64 pixels per point.
 - Raster images have finite source detail. The full GPU renderer bounds decoded images and rasterized shadings to 4096 pixels per side. A tiling pattern requiring more than 20,000 copies is omitted.
-- Some PDF transparency features, including knockout groups and transfer functions on soft masks, have limited support. The CPU and GPU compositors can differ in edge rounding and complex effects.
+- Some PDF transparency features, including knockout groups and transfer functions on soft masks, have limited support. The GPU applies a nonrectangular clip once to a group of draws. If they mix blend modes, the group is isolated, so a draw may miss the backdrop outside the group. The CPU and GPU compositors can differ in edge rounding and complex effects.
 - Page indices passed directly to `Document::page_size` and `Document::page_scene` must be in range.
 
 ## License

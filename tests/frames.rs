@@ -298,6 +298,12 @@ fn gpu_frames() {
     assert!(one[edge].abs_diff(128) <= 2);
     assert_eq!(one[edge], two[edge]);
     assert!(one == two);
+    v.open(from_content(
+        "q 0 812 m 128 812 l 0 684 l h W n 0 g 0 684 128 128 re f /M gs 0 684 128 128 re f Q",
+    ));
+    let mixed = render(&mut v);
+    assert_eq!(one[edge], mixed[edge]);
+    assert!(one == mixed);
     v.open(from_content(EMPTY));
     assert!(render(&mut v).iter().all(|&x| x == 255));
     v.open(document());

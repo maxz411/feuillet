@@ -166,8 +166,14 @@ fn brush(pixels: Blob<u8>, width: u32, height: u32, quality: ImageQuality) -> Im
 
 struct Clip {
     bounds: Rect,
-    path: Option<(Fill, BezPath)>,
-    blend: BlendMode,
+    path: Option<Box<PathClip>>,
+}
+
+struct PathClip {
+    rule: Fill,
+    outline: BezPath,
+    parent: Scene,
+    blend: Option<BlendMode>,
 }
 
 pub(crate) struct SceneDevice<'s, 'a> {
@@ -281,7 +287,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
     /// Mask each draw separately, then blend the masked source into its actual backdrop.
     /// Keep the layer's own edges outside the antialiased outline, except at a real clip.
     fn push_layer(&mut self, blend: BlendMode, masked: bool, area: Rect, cut: bool) -> bool {
-        let blend = self.clip_blend(blend);
+        self.record_blend(blend);
         if !masked && blend == BlendMode::Normal && !cut {
             return false;
         }
@@ -299,43 +305,27 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
         true
     }
 
-    // Vello clears the backdrop in boundary tiles of a clip layer (vello#1198).
-    // Blend the clipped source into that backdrop instead. Associative operations
-    // can share a layer, so their common edge is antialiased only once. Other
-    // modes need the accumulated backdrop for each operation.
-    fn clip_blend(&mut self, mode: BlendMode) -> BlendMode {
-        let shared = matches!(
-            mode,
-            BlendMode::Normal | BlendMode::Multiply | BlendMode::Screen
-        );
-        let clips = &mut self.clips[self.clip_start..];
-        if !shared && !clips.iter().any(|clip| clip.path.is_some()) {
-            return mode;
-        }
-        // Reopen only paths whose mode changes and any paths inside them.
-        if let Some(start) = clips
-            .iter()
-            .position(|clip| clip.path.is_some() && (!shared || clip.blend != mode))
+    // Composite a clip once even when the PDF changes paint halfway through.
+    // A single draw can pass its mode straight through. Multiply and Screen
+    // are associative, so repeated draws can use that same mode as a group.
+    // For mixed operations keep the individual blends inside one source-over group.
+    fn record_blend(&mut self, mode: BlendMode) {
+        if let Some(path) = self.clips[self.clip_start..]
+            .iter_mut()
+            .rev()
+            .find_map(|clip| clip.path.as_mut())
         {
-            let changed = &mut clips[start..];
-            for clip in changed.iter() {
-                if clip.path.is_some() {
-                    self.scene.pop_layer();
+            path.blend = Some(match path.blend {
+                None => mode,
+                Some(previous)
+                    if previous == mode
+                        && matches!(mode, BlendMode::Multiply | BlendMode::Screen) =>
+                {
+                    mode
                 }
-            }
-            for clip in changed {
-                if let Some((rule, path)) = &clip.path {
-                    clip.blend = mode;
-                    if mode == BlendMode::Normal {
-                        self.scene.push_clip_layer(*rule, Affine::IDENTITY, path);
-                    } else {
-                        self.scene
-                            .push_layer(*rule, mix(mode), 1., Affine::IDENTITY, path);
-                    }
-                }
-            }
+                _ => BlendMode::Normal,
+            });
         }
-        if shared { mode } else { BlendMode::Normal }
     }
 
     fn paint(
@@ -586,13 +576,15 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
             self.push_clip_rect(&rect);
             return;
         }
-        self.scene
-            .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
         self.clips.push(Clip {
-            blend: BlendMode::Normal,
             bounds: inside,
-            path: Some((fill_rule(clip_path.fill), clip_path.path.clone())),
+            path: Some(Box::new(PathClip {
+                rule: fill_rule(clip_path.fill),
+                outline: clip_path.path.clone(),
+                parent: std::mem::take(self.scene),
+                blend: None,
+            })),
         });
     }
 
@@ -603,14 +595,32 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         // Vello clip layers isolate these draws, even at fully covered pixels.
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
         self.clips.push(Clip {
-            blend: BlendMode::Normal,
             bounds: inside.intersect(*rect),
             path: None,
         });
     }
 
     fn pop_clip(&mut self) {
-        if let Some(Clip { path: Some(_), .. }) = self.clips.pop() {
+        if let Some(Clip {
+            path: Some(path), ..
+        }) = self.clips.pop()
+        {
+            let PathClip {
+                parent,
+                blend,
+                rule,
+                outline,
+            } = *path;
+            let source = std::mem::replace(self.scene, parent);
+            let Some(mode) = blend else {
+                return;
+            };
+            self.record_blend(mode);
+            // A plain Vello clip layer discards the backdrop in boundary tiles
+            // (vello#1198). Blend the clipped source with the parent instead.
+            self.scene
+                .push_layer(rule, mix(mode), 1., Affine::IDENTITY, &outline);
+            self.scene.append(&source, None);
             self.scene.pop_layer();
         }
     }
@@ -623,10 +633,10 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         _isolated: bool,
         _knockout: bool,
     ) {
-        let blend = self.clip_blend(blend_mode);
+        self.record_blend(blend_mode);
         self.scene.push_layer(
             Fill::NonZero,
-            mix(blend),
+            mix(blend_mode),
             opacity,
             Affine::IDENTITY,
             &self.bounds,
