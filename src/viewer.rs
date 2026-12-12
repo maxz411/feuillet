@@ -73,7 +73,7 @@ impl<T> Viewport<T> {
             return;
         }
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        let under_anchor = (anchor.to_vec2() - self.origin()) / self.zoom;
+        let under_anchor = (anchor.to_vec2() - self.logical_origin()) / self.zoom;
         self.zoom = zoom;
         self.scroll = under_anchor * zoom - anchor.to_vec2();
         self.clamp_scroll();
@@ -166,12 +166,18 @@ impl<T> Viewport<T> {
     /// Where the column's top left corner falls in the viewport, in whole pixels so that
     /// text keeps its edges. A column smaller than the viewport is centered in it.
     fn origin(&self) -> Vec2 {
+        self.logical_origin().round()
+    }
+
+    // Preserve fractional motion across small zoom steps. Only presentation
+    // snaps to device pixels.
+    fn logical_origin(&self) -> Vec2 {
         let along = |viewport: u32, content: f64, scroll: f64| {
             let viewport = f64::from(viewport);
             if content <= viewport {
-                ((viewport - content) / 2.0).round()
+                (viewport - content) / 2.0
             } else {
-                -scroll.round()
+                -scroll
             }
         };
         let content = self.extent * self.zoom;
