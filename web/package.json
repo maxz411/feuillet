@@ -1,0 +1,13 @@
+{
+  "name": "feuillet-web-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "tsc --noEmit --strict --lib ESNext,DOM dom.ts && tsc --noEmit --strict --lib ESNext,WebWorker worker.ts && node smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0",
+    "typescript": "5.9.3"
+  }
+}

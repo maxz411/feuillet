@@ -1,83 +1,99 @@
-# feuillet
+# Feuillet
 
-A PDF viewer that draws with wgpu, made to be embedded in other apps.
+Feuillet draws a scrolling column of PDF pages into a wgpu texture or a CPU pixel buffer. The host app controls input, frame scheduling and presentation. Rust, JavaScript and TypeScript hosts can use the same viewport operations.
 
-Pages are interpreted by [hayro](https://github.com/LaurenzV/hayro) and drawn as vector scenes by [vello](https://github.com/linebender/vello) 0.12 on wgpu 30. Every pixel shown was drawn for the place and zoom it is shown at: nothing is ever scaled or resampled, so text and line art are sharp while scrolling and while zooming.
+## JavaScript and TypeScript
 
-The host app owns the wgpu device and the window. feuillet lays the pages out in a scrolling column, keeps a picture of the part in view in a texture, and hands that texture back. Scrolling moves the picture and draws only the band that comes into view, a zoom draws the viewport again, and a frame in which nothing changes draws nothing. Pages are read on a thread of their own. Input, the swapchain and everything around the page are the host's.
+[Build and use the web module](web/README.md) for WebGPU, Canvas 2D and workers. The generated ES module, Wasm file and type declarations live together in `web/pkg`.
 
-## Usage
+```js
+import init, { Viewer } from "./pkg/feuillet.js";
+
+await init();
+const canvas = document.querySelector("canvas");
+const bytes = new Uint8Array(await (await fetch("/paper.pdf")).arrayBuffer());
+const viewer = await Viewer.create(canvas, bytes);
+viewer.resize(1280, 800);
+viewer.fitWidth();
+function frame() {
+  if (!viewer.render()) requestAnimationFrame(frame);
+}
+frame();
+// Call viewer.free() when removing the viewer.
+```
+
+For software rendering, construct `new CpuViewer(bytes)`, set the size in physical pixels and call `renderTo(context2d)`. Use an OffscreenCanvas in a worker to keep the main thread responsive.
+
+## Rust
 
 ```toml
 [dependencies]
 feuillet = { git = "https://github.com/maxz411/feuillet" }
+wgpu = "30"
 ```
 
-feuillet re-exports the `wgpu`, `kurbo` and `vello` it was built with. It does not turn on any wgpu backend, so the host also depends on `wgpu` 30 with the backends it wants.
+Feuillet re-exports wgpu, kurbo and Vello. The native host chooses the wgpu backends. The GPU path needs compute support for complex pages. Software rendering runs without an adapter.
 
 ```rust
+use feuillet::{CpuViewer, Document, Viewer, wgpu};
 use feuillet::kurbo::{Point, Vec2};
-use feuillet::{Document, Viewer, wgpu};
 
-fn open(device: &wgpu::Device, bytes: Vec<u8>) -> Result<Viewer, Box<dyn std::error::Error>> {
+fn draw(device: &wgpu::Device, queue: &wgpu::Queue, bytes: Vec<u8>)
+    -> Result<(), Box<dyn std::error::Error>>
+{
     let mut viewer = Viewer::new(device, Document::new(bytes)?)?;
-    viewer.resize(1280, 800); // the viewport, in pixels
+    viewer.resize(1280, 800);
     viewer.fit_width();
-    Ok(viewer)
+    viewer.scroll_by(Vec2::new(0.0, 60.0));
+    let zoom = viewer.zoom() * 1.25;
+    viewer.zoom_to(zoom, Point::new(640.0, 400.0));
+    let texture = viewer.render(device, queue)?;
+    // Sample the Rgba8Unorm texture at 1:1. A resize can replace it.
+    Ok(())
 }
 
-fn frame(viewer: &mut Viewer, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), feuillet::vello::Error> {
-    viewer.scroll_by(Vec2::new(0.0, 60.0)); // pixels
-    viewer.zoom_to(viewer.zoom() * 1.25, Point::new(640.0, 400.0)); // keeps that pixel still
-    let texture = viewer.render(device, queue)?;
-    // An Rgba8Unorm texture the size of the viewport: sample it or copy from it. It is one
-    // of two textures, so do not keep a view or a bind group of it from frame to frame.
-    let _ = texture;
-    if !viewer.is_final() {
-        // A page is still being read: draw another frame, even with no input.
-    }
+fn software(bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut viewer = CpuViewer::new(Document::new(bytes)?);
+    viewer.resize(1280, 800);
+    viewer.fit_width();
+    let rgba = viewer.render()?; // opaque RGBA8, top row first
     Ok(())
 }
 ```
 
-`Viewer` also has `go_to(page)`, `page()` (the page at the middle of the viewport), `page_count()` and `open(document)`. Zoom is in pixels per point, so on a high-density display multiply by the window's scale factor.
+Both viewers have `open(document)`, `go_to(index)`, `page()` and `page_count()`. Page indices start at zero. Use physical pixels for the viewport, scroll deltas and zoom anchor. Zoom is in pixels per PDF point. To draw a page independently, use `Document::page_size(index)` and `Document::page_scene(index, scale)` for a Vello scene measured in points.
 
-`render` never waits for a page. One that has not been read yet is blank paper, and during a zoom pages are drawn from what was read for an earlier zoom, with text not yet fitted to the new pixels; `is_final()` tells when the picture is the final one. The pages before and after those in view are read ahead of time.
+## Frame fidelity
 
-On a machine with two GPUs, ask wgpu for `PowerPreference::HighPerformance` when requesting the adapter, as the examples do: the default takes whichever adapter comes first. At 3840x2160, drawing the whole viewport takes about 2 ms on a GeForce RTX 4090 and 6 to 9 ms on the integrated Radeon next to it; scrolling takes 1 to 1.5 ms and 4 to 5 ms.
+[Hayro](https://github.com/LaurenzV/hayro) interprets the PDF. Feuillet keeps page instructions in points and fits supported upright glyphs to the requested pixel size on the first frame of every zoom. Baselines snap to whole rows. Horizontal positions retain their fractional values. Antialiasing uses grayscale coverage.
 
-To draw pages yourself, skip `Viewer`: `Document::page_scene(page, scale)` returns a `vello::Scene` of one page, measured in points, and `Document::page_size(page)` gives its size.
+For solid paths and text, [Vello](https://github.com/linebender/vello) computes analytic edge coverage in horizontal bands. Native builds process the bands in parallel. The GPU composites runs of coverage in paint order, and the CPU can blend them directly into memory. Vertical scrolling reuses bands at matching document coordinates and pixel scale. Stationary frames reuse the completed output. A zoom invalidates every old band.
 
-## Examples
+Pages with images, masks, pattern paints, stroked text or complex blending use the full Vello GPU renderer or Hayro's software renderer. In software, pages with stroked text use the original outlines for both the stroke and fill so their edges stay aligned. A successful call draws all visible pages. No page is left blank to hit a deadline. Native viewers read ahead on a worker. Cold pages and complex scenes can block a frame. Browser builds do the work on the calling thread.
 
-Open a PDF in a winit window. Scroll with the wheel, the arrow keys, Page Up, Page Down, Home and End; zoom with Ctrl and the wheel or with + and -; 0 fits the page to the window's width.
+## Examples and checks
 
-```
+```sh
 cargo run --release --example view -- paper.pdf
+cargo run --release --example png -- paper.pdf page.png 3 2
+cargo run --release --example frames -- paper.pdf cpu 3 6
+cargo run --release --example frames -- paper.pdf gpu 3 6
+cargo test --release --test frames
+cargo test --release --test frames -- --include-ignored  # needs a GPU
 ```
 
-Render one page to a PNG without a window. The page defaults to 1 and the scale to 2 pixels per point.
+The window supports mouse wheel, arrow keys, Page Up and Page Down, Home and End. Zoom with the buttons, pinch, Ctrl and the wheel or + and -. Press 0 to fit the width. Tab moves focus between the page and zoom buttons. Enter or Space activates a focused button. The PNG example takes a one-based page number and pixels per point.
 
-```
-cargo run --release --example png -- paper.pdf page.png [page] [pixels per point]
-```
+The frame benchmark takes a backend, a one-based starting page and pixels per point. It times complete 3840×2160 frames paced at 120 Hz. It reports startup separately and counts each moving frame over 8.33 ms. GPU timing includes a queue wait on the low-power adapter. Neither measurement includes the host's display pass or monitor refresh. Performance varies with page content, viewport, system load and hardware. The frame tests compare the first result after each gesture with a cold render reached through the same input sequence.
 
-## Limitations
+## Limits
 
-- It only draws. There is no text selection, search, link following, outline or form filling, and no way to give a password.
-- The whole file is held in memory.
-- Scrolling by most of a viewport in one frame and every frame of a zoom draw the whole viewport, which is as fast as vello is on the GPU: an integrated GPU at 3840x2160 takes about a 120 Hz frame for it, and sometimes a little more.
-- A page that is jumped to is blank until it has been read, a few milliseconds for a page of text.
-- On `wasm32` there are no threads: a page is read inside `render`, one a frame.
-- vello's wgpu renderer needs compute shaders. On the web that means WebGPU; WebGL2 will not work.
-- The library builds for `wasm32-unknown-unknown` and CI checks that, but there are no JavaScript bindings and it has not been run in a browser.
-- The layout is one column of pages, centered, on a fixed gray background with a fixed gap. There is no facing-pages or one-page-at-a-time mode. Zoom is clamped to 0.05 through 64 pixels per point.
-- Images and mesh or function shadings are rasterized, at most 4096 pixels a side, for the next power of two above the zoom, and vello samples them from there.
-- What a rectangular clip path or the page's edge cuts is cut one drawing at a time, so where two drawings overlap on a cut edge that falls between pixels, the lower one shows through slightly in that row of pixels.
-- Some of the PDF transparency model is left out: transfer functions of soft masks are not applied, and the isolated and knockout flags of transparency groups are ignored.
-- A tiling pattern that would need more than 20,000 copies of its cell is not painted.
-- `page_size` and `page_scene` panic on a page index past the end.
+- Drawing only. There is no text selection, search, link activation, form editing or password entry.
+- The entire PDF stays in memory. The layout is one centered column with fixed gaps. Zoom ranges from 0.05 to 64 pixels per point.
+- Raster images have finite source detail. The full GPU renderer bounds decoded images and rasterized shadings to 4096 pixels per side. A tiling pattern requiring more than 20,000 copies is omitted.
+- Some PDF transparency features, including knockout groups and transfer functions on soft masks, have limited support. The CPU and GPU compositors can differ in edge rounding and complex effects.
+- Page indices passed directly to `Document::page_size` and `Document::page_scene` must be in range.
 
 ## License
 
-MIT or Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

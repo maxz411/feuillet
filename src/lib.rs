@@ -1,14 +1,11 @@
-//! A PDF viewer that draws with wgpu, made to be embedded in other apps.
+//! A PDF viewer for embedding in other apps.
 //!
-//! Pages are interpreted by [hayro](https://github.com/LaurenzV/hayro) and drawn as vector
-//! scenes by [vello](https://github.com/linebender/vello), at the zoom they are shown at:
-//! nothing is ever scaled or resampled. Text is hinted and set on whole pixel rows for that
-//! zoom; a page is read again for that, on another thread, once a zoom has come to rest.
-//!
-//! The host owns the wgpu device. A [`Viewer`] lays the pages of a [`Document`] out in a
-//! scrolling column, and [`Viewer::render`] returns a texture the host shows however it likes.
-//! The texture keeps the picture between frames, so that scrolling draws only what comes into
-//! view:
+//! [Hayro](https://github.com/LaurenzV/hayro) interprets each page. The GPU
+//! [`Viewer`] and software [`CpuViewer`] fit text at the requested pixel size and
+//! use [Vello](https://github.com/linebender/vello) for antialiased coverage.
+//! Each successful render is complete, including the first frame of a zoom.
+//! Native viewers prepare nearby pages on a background thread. Drawing a page
+//! that is not ready yet can block. In a browser, use a worker for large PDFs.
 //!
 //! ```no_run
 //! # fn show(device: &feuillet::wgpu::Device, queue: &feuillet::wgpu::Queue, bytes: Vec<u8>)
@@ -17,17 +14,37 @@
 //! viewer.resize(1280, 800);
 //! viewer.fit_width();
 //! let frame = viewer.render(device, queue)?;
-//! // Pages are read on another thread: draw again until `viewer.is_final()`.
 //! # Ok(()) }
 //! ```
 
 mod build;
+mod coverage;
+mod cpu;
 mod device;
 mod document;
+mod gpu;
 mod viewer;
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_cpu;
 
+pub use cpu::{Cpu, CpuViewer};
 pub use document::Document;
 pub use hayro_interpret::hayro_syntax::LoadPdfError;
 pub use vello;
 pub use vello::{kurbo, wgpu};
-pub use viewer::Viewer;
+pub use viewer::{Gpu, MAX_ZOOM, MIN_ZOOM, Viewer, Viewport};
+
+/// Why a complete frame could not be produced.
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("PDF rendering thread stopped")]
+    WorkerStopped,
+    #[error("Viewport exceeds the renderer's size limit")]
+    Size,
+    #[error("Page coverage exceeds the graphics device's buffer limits")]
+    Coverage,
+    #[error(transparent)]
+    Gpu(#[from] vello::Error),
+}

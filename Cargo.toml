@@ -9,10 +9,26 @@ repository = "https://github.com/maxz411/feuillet"
 keywords = ["pdf", "wgpu", "viewer", "vello"]
 categories = ["graphics", "rendering"]
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 hayro-interpret = "0.10.0"
+hayro = "0.10.0"
+vello_common = { version = "0.4.0", default-features = false, features = ["std"] }
+bytemuck = "1.25"
+thiserror = "2"
 # The host app picks the wgpu backends; vello only asks for what it needs.
 vello = { version = "0.12.1", default-features = false, features = ["wgpu"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.12"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = ["HtmlCanvasElement", "OffscreenCanvas", "ImageData", "CanvasRenderingContext2d", "OffscreenCanvasRenderingContext2d"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "webgpu", "wgsl"] }
 
 [dev-dependencies]
 pollster = "1.0.3"
