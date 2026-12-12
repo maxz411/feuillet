@@ -164,6 +164,11 @@ fn brush(pixels: Blob<u8>, width: u32, height: u32, quality: ImageQuality) -> Im
     .with_quality(quality)
 }
 
+struct Clip {
+    bounds: Rect,
+    path: Option<(Fill, BezPath)>,
+}
+
 pub(crate) struct SceneDevice<'s, 'a> {
     scene: &'s mut Scene,
     cache: &'s mut Cache,
@@ -172,10 +177,11 @@ pub(crate) struct SceneDevice<'s, 'a> {
     hinting: HintingCache,
     /// Everything drawn lies inside this rectangle of the scene's space.
     bounds: Rect,
-    /// Active bounds and whether a general path opened a clip layer.
-    clips: Vec<(Rect, bool)>,
+    clips: Vec<Clip>,
+    /// Clips opened inside the current transparency group start here.
+    clip_start: usize,
     /// The soft mask of each open transparency group.
-    groups: Vec<Option<SoftMask<'a>>>,
+    groups: Vec<(Option<SoftMask<'a>>, usize, BlendMode)>,
 }
 
 impl<'s, 'a> SceneDevice<'s, 'a> {
@@ -192,6 +198,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             hinting: HintingCache::new(),
             bounds,
             clips: Vec::new(),
+            clip_start: 0,
             groups: Vec::new(),
         }
     }
@@ -199,7 +206,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
     /// The part of something covering `area` that the bounds and the rectangular clip paths
     /// leave to see, and whether that is less than all of it.
     fn visible(&self, area: Rect) -> (Rect, bool) {
-        let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
         let visible = area.intersect(inside);
         (visible, visible != area)
     }
@@ -231,7 +238,10 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
                 &self.bounds,
             ),
         }
+        let start = self.clip_start;
+        self.clip_start = self.clips.len();
         mask.interpret(self);
+        self.clip_start = start;
         self.scene.pop_layer();
     }
 
@@ -263,7 +273,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             self.apply_mask(mask);
         }
         if layer {
-            self.scene.pop_layer();
+            self.change_layer(props.blend_mode, Scene::pop_layer);
         }
     }
 
@@ -273,18 +283,49 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
         if !masked && blend == BlendMode::Normal && !cut {
             return false;
         }
-        let bounds = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        let bounds = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
         let layer = area
             .inflate(1.0 / self.scale, 1.0 / self.scale)
             .intersect(bounds);
         if masked || blend != BlendMode::Normal {
-            self.scene
-                .push_layer(Fill::NonZero, mix(blend), 1.0, Affine::IDENTITY, &layer);
+            self.begin_layer(blend, 1., layer);
         } else {
             self.scene
                 .push_clip_layer(Fill::NonZero, Affine::IDENTITY, &layer);
         }
         true
+    }
+
+    // Vello clears the backdrop in boundary tiles of push_clip_layer (vello#1198).
+    // Move the active clip stack inside the source, then composite the clipped
+    // source against the parent. Keep any enclosing group outside this scope.
+    fn change_layer(&mut self, mode: BlendMode, change: impl FnOnce(&mut Scene)) {
+        if mode == BlendMode::Normal {
+            change(self.scene);
+            return;
+        }
+        let paths = self.clips[self.clip_start..]
+            .iter()
+            .filter_map(|clip| clip.path.as_ref());
+        for _ in paths.clone() {
+            self.scene.pop_layer();
+        }
+        change(self.scene);
+        for (fill, path) in paths {
+            self.scene.push_clip_layer(*fill, Affine::IDENTITY, path);
+        }
+    }
+
+    fn begin_layer(&mut self, blend: BlendMode, opacity: f32, bounds: Rect) {
+        self.change_layer(blend, |scene| {
+            scene.push_layer(
+                Fill::NonZero,
+                mix(blend),
+                opacity,
+                Affine::IDENTITY,
+                &bounds,
+            )
+        });
     }
 
     fn paint(
@@ -537,8 +578,11 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         }
         self.scene
             .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
-        let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
-        self.clips.push((inside, true));
+        let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
+        self.clips.push(Clip {
+            bounds: inside,
+            path: Some((fill_rule(clip_path.fill), clip_path.path.clone())),
+        });
     }
 
     // Hayro distinguishes a single rectangular contour from a general path. Two
@@ -546,12 +590,15 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
     fn push_clip_rect(&mut self, rect: &Rect) {
         // Keep the original backdrop accessible to Multiply and other blends.
         // Vello clip layers isolate these draws, even at fully covered pixels.
-        let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
-        self.clips.push((inside.intersect(*rect), false));
+        let inside = self.clips.last().map_or(self.bounds, |clip| clip.bounds);
+        self.clips.push(Clip {
+            bounds: inside.intersect(*rect),
+            path: None,
+        });
     }
 
     fn pop_clip(&mut self) {
-        if let Some((_, true)) = self.clips.pop() {
+        if let Some(Clip { path: Some(_), .. }) = self.clips.pop() {
             self.scene.pop_layer();
         }
     }
@@ -564,21 +611,19 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         _isolated: bool,
         _knockout: bool,
     ) {
-        self.scene.push_layer(
-            Fill::NonZero,
-            mix(blend_mode),
-            opacity,
-            Affine::IDENTITY,
-            &self.bounds,
-        );
-        self.groups.push(mask);
+        self.begin_layer(blend_mode, opacity, self.bounds);
+        self.groups.push((mask, self.clip_start, blend_mode));
+        self.clip_start = self.clips.len();
     }
 
     fn pop_transparency_group(&mut self) {
-        if let Some(Some(mask)) = self.groups.pop() {
-            self.apply_mask(&mask);
+        if let Some((mask, start, mode)) = self.groups.pop() {
+            if let Some(mask) = mask {
+                self.apply_mask(&mask);
+            }
+            self.clip_start = start;
+            self.change_layer(mode, Scene::pop_layer);
         }
-        self.scene.pop_layer();
     }
 
     fn draw_glyph_run(
@@ -709,7 +754,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
             self.apply_mask(mask);
         }
         if layer {
-            self.scene.pop_layer();
+            self.change_layer(props.blend_mode, Scene::pop_layer);
         }
     }
 }

@@ -193,6 +193,19 @@ fn check_blend(pixels: &[u8]) {
 }
 
 #[test]
+fn small_zoom_steps_keep_the_same_anchor() {
+    let frame = |steps: u32| {
+        let mut v = CpuViewer::new(document());
+        v.resize(200, 200);
+        for i in 1..=steps {
+            v.zoom_to(1. + f64::from(i) / f64::from(steps), Point::new(100., 100.));
+        }
+        v.render().unwrap().to_vec()
+    };
+    assert!(frame(1) == frame(1000));
+}
+
+#[test]
 fn software_frames() {
     compare(
         CpuViewer::new(document()),
@@ -262,6 +275,15 @@ fn gpu_frames() {
     check_blend(&render(&mut v));
     v.open(from_content(FORM));
     check_blend(&render(&mut v));
+    // The blue source must multiply against red even beside a diagonal clip.
+    for clip in ["", "0 684 110 110 re W n"] {
+        v.open(from_content(&format!("1 0 0 rg 0 684 128 128 re f q {clip} 0 812 m 128 812 l 0 684 l h W n /M gs 0 0 1 rg 0 684 128 128 re f Q")));
+        let frame = render(&mut v);
+        let pixel = |x: usize| &frame[(128 * 25 + x) * 4..][..4];
+        assert_eq!(pixel(101), &[0, 0, 0, 255]);
+        assert!(pixel(102)[0].abs_diff(128) <= 2 && pixel(102)[2] == 0);
+        assert_eq!(pixel(103), &[255, 0, 0, 255]);
+    }
     v.open(from_content(EMPTY));
     assert!(render(&mut v).iter().all(|&x| x == 255));
     v.open(document());
