@@ -101,6 +101,16 @@ fn software_clips() {
     check_clip(v.render().unwrap());
     v.open(from_content(RECT));
     check_rect(v.render().unwrap());
+    v.open(from_content(NESTED));
+    check_nested(v.render().unwrap());
+}
+
+// Both clips end in column 50. The child trims the top and bottom.
+const NESTED: &str = "q 0 684 50.5 128 re W n 0 694 50.5 108 re W n 0 g 0 684 128 128 re f Q";
+fn check_nested(pixels: &[u8]) {
+    let pixel = |y: usize| pixels[(128 * y + 50) * 4];
+    assert_eq!(pixel(0), 255);
+    assert!(pixel(64).abs_diff(128) <= 1);
 }
 
 const RECT: &str =
@@ -246,6 +256,8 @@ fn gpu_frames() {
     check_clip(&render(&mut v));
     v.open(from_content(RECT));
     check_rect(&render(&mut v));
+    v.open(from_content(NESTED));
+    check_nested(&render(&mut v));
     v.open(from_content(BLEND));
     check_blend(&render(&mut v));
     v.open(from_content(FORM));

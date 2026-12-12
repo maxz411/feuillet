@@ -156,21 +156,23 @@ impl Band {
     // folding the clip into source-over weights. With remaining coverage m
     // and source alpha a, this draw contributes ma. The layers behind it
     // must contribute m(1-a) after attenuation by (1-ma).
-    fn clip(&mut self, start: usize, shape: &Draw<'_>, shift: Affine, local: Affine) {
+    fn clip(&mut self, start: usize, shape: &Draw<'_>, parent: Rect, shift: Affine, local: Affine) {
         if self.runs.len() == start {
             return;
         }
         if let Draw::Rect(r) = shape {
-            let (w, h) = self.size;
-            let band = Rect::from_origin_size((0., self.top as f64), (f64::from(w), f64::from(h)));
-            if r.contains_rect(band) {
+            if r.contains_rect(parent) {
                 return;
             }
-            if r.intersect(band).is_zero_area() {
+            if r.intersect(parent).is_zero_area() {
                 self.runs.truncate(start);
                 return;
             }
-            self.clip_rect(start, shift.transform_rect_bbox(r.intersect(band)));
+            self.clip_rect(
+                start,
+                shift.transform_rect_bbox(r.intersect(parent)),
+                shift.transform_rect_bbox(parent),
+            );
         } else if let Draw::Clip(path, rule) = shape {
             self.clips.reset();
             self.clips
@@ -189,7 +191,7 @@ impl Band {
 
     // Rectangular form bounds are common in charts. Crop a run by adjusting
     // its position and length. Only the four edges need a coverage history.
-    fn clip_rect(&mut self, start: usize, r: Rect) {
+    fn clip_rect(&mut self, start: usize, r: Rect, parent: Rect) {
         let (w, h) = self.size;
         self.mask.clear();
         self.mask.resize((2 * (w + h)) as usize, -1.);
@@ -233,7 +235,11 @@ impl Band {
                     };
                     let m = &mut self.mask[slot as usize];
                     if *m < 0. {
-                        *m = (dx * dy) as f32;
+                        // The parent will apply its share at its own pop.
+                        // Account for shared fractional edges exactly once.
+                        let pixel = Rect::new(x.into(), y.into(), (x + 1).into(), (y + 1).into());
+                        let available = parent.intersect(pixel).area();
+                        *m = (dx * dy / available).min(1.) as f32;
                     }
                     mask_sample(sample, m, opacity);
                 }
@@ -481,13 +487,21 @@ impl Rasterizer {
             }
             let first = band.runs.len();
             let mut clips = Vec::new();
+            let band_bounds = Rect::new(0., y, w.into(), bottom);
+            let mut outer = band_bounds.intersect(paper);
             let mut crosses_sheet = false;
             for draw in &draws {
                 match *draw {
-                    Draw::Clip(..) | Draw::Rect(_) => clips.push((band.runs.len(), draw)),
+                    Draw::Clip(..) | Draw::Rect(_) => {
+                        clips.push((band.runs.len(), draw, outer));
+                        if let Draw::Rect(rect) = *draw {
+                            outer = outer.intersect(rect);
+                        }
+                    }
                     Draw::Pop => {
-                        if let Some((start, shape)) = clips.pop() {
-                            band.clip(start, shape, shift, local);
+                        if let Some((start, shape, parent)) = clips.pop() {
+                            outer = parent;
+                            band.clip(start, shape, parent, shift, local);
                         }
                     }
                     Draw::Glyph {
@@ -542,11 +556,11 @@ impl Rasterizer {
                     }
                 }
             }
-            for (start, shape) in clips.into_iter().rev() {
-                band.clip(start, shape, shift, local);
+            for (start, shape, parent) in clips.into_iter().rev() {
+                band.clip(start, shape, parent, shift, local);
             }
             if crosses_sheet && !sheet.contains_rect(Rect::new(0., 0., w.into(), ROWS as f64)) {
-                band.clip(first, &Draw::Rect(paper), shift, local);
+                band.clip(first, &Draw::Rect(paper), band_bounds, shift, local);
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
