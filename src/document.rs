@@ -2,8 +2,7 @@ use hayro_interpret::hayro_syntax::{LoadPdfError, Pdf};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, interpret_page};
 use vello::Scene;
-use vello::kurbo::{Affine, Rect, Size};
-use vello::peniko::Fill;
+use vello::kurbo::{Rect, Size};
 
 use crate::device::{Cache, SceneDevice};
 
@@ -53,12 +52,10 @@ impl Document {
         );
 
         let mut scene = Scene::new();
-        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &bounds);
         self.cache.prepare(scale);
         let mut device = SceneDevice::new(&mut scene, &mut self.cache, scale, bounds);
         interpret_page(page, &mut context, &mut device);
         device.finish();
-        scene.pop_layer();
         scene
     }
 }

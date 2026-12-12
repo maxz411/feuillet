@@ -42,6 +42,8 @@ impl Gpu {
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone())?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            // A machine with two GPUs would otherwise draw on the slower one.
+            power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))?;
@@ -90,6 +92,9 @@ impl Gpu {
         );
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        if !self.viewer.is_final() {
+            self.window.request_redraw();
+        }
         Ok(())
     }
 }
@@ -160,7 +165,7 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::PageUp) => viewer.scroll_by(Vec2::new(0.0, -page)),
                     Key::Named(NamedKey::Home) => viewer.go_to(0),
                     Key::Named(NamedKey::End) => {
-                        viewer.go_to(viewer.document().page_count().saturating_sub(1));
+                        viewer.go_to(viewer.page_count().saturating_sub(1));
                     }
                     Key::Character("+" | "=") => viewer.zoom_to(viewer.zoom() * 1.25, center),
                     Key::Character("-") => viewer.zoom_to(viewer.zoom() / 1.25, center),
@@ -180,7 +185,7 @@ impl ApplicationHandler for App {
         gpu.window.set_title(&format!(
             "feuillet: page {} of {}",
             gpu.viewer.page() + 1,
-            gpu.viewer.document().page_count()
+            gpu.viewer.page_count()
         ));
         gpu.window.request_redraw();
     }

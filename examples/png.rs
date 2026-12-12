@@ -16,7 +16,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let scale = args.next().map_or(Ok(2.0), |scale| scale.parse::<f64>())?;
 
     let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         ..Default::default()
@@ -29,6 +32,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     viewer.resize(width, height);
     viewer.zoom_to(scale, Default::default());
     viewer.go_to(page);
+    // The page is read on another thread, and is blank until that is done.
+    while !viewer.is_final() {
+        viewer.render(&device, &queue)?;
+    }
     let frame = viewer.render(&device, &queue)?;
 
     // Rows of a texture copied to a buffer are padded to a multiple of 256 bytes.

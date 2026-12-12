@@ -14,7 +14,7 @@ use hayro_interpret::{
     ImageDrawProps, LumaData, MaskType, Paint, RasterImage, SoftMask, StrokeProps,
 };
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Dashes, Rect, Shape, Stroke};
+use vello::kurbo::{Affine, BezPath, Dashes, Line, PathSeg, Rect, Shape, Stroke};
 use vello::peniko::color::DynamicColor;
 use vello::peniko::{
     self, Blob, BrushRef, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType,
@@ -140,6 +140,10 @@ pub(crate) struct SceneDevice<'s, 'a> {
     hinting: HintingCache,
     /// Everything drawn lies inside this rectangle of the scene's space.
     bounds: Rect,
+    /// For each open clip path, the part of the bounds inside the rectangular ones so far, and
+    /// whether this one is a rectangle. A layer costs every pixel it covers, so a rectangle
+    /// gets none: only what is drawn across its edges is clipped, each to its own extent.
+    clips: Vec<(Rect, bool)>,
     /// The soft mask of the drawing operations so far, whose layer is still open: consecutive
     /// operations under one mask share one layer.
     mask: Option<SoftMask<'a>>,
@@ -160,6 +164,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             scale,
             hinting: HintingCache::new(),
             bounds,
+            clips: Vec::new(),
             mask: None,
             groups: Vec::new(),
         }
@@ -167,6 +172,14 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
 
     pub(crate) fn finish(&mut self) {
         self.close_mask();
+    }
+
+    /// The part of something covering `area` that the bounds and the rectangular clip paths
+    /// leave to see, and whether that is less than all of it.
+    fn visible(&self, area: Rect) -> (Rect, bool) {
+        let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        let visible = area.intersect(inside);
+        (visible, visible != area)
     }
 
     fn set_mask(&mut self, mask: Option<&SoftMask<'a>>) {
@@ -243,22 +256,13 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
                 x.length().max(y.length()) * stroke.width / 2.0 * stroke.miter_limit.max(2.0);
             area = area.inflate(reach, reach);
         }
-        let area = area.intersect(self.bounds);
+        let (area, cut) = self.visible(area);
         if area.is_zero_area() {
             return;
         }
 
         self.set_mask(props.soft_mask.as_ref());
-        let blended = props.blend_mode != BlendMode::Normal;
-        if blended {
-            self.scene.push_layer(
-                Fill::NonZero,
-                mix(props.blend_mode),
-                1.0,
-                Affine::IDENTITY,
-                &area,
-            );
-        }
+        let layer = self.push_layer(props.blend_mode, area, cut);
         match &props.paint {
             Paint::Color(paint) => {
                 self.paint(path, transform, style, color(&paint.to_rgba()).into(), None);
@@ -268,9 +272,22 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
                 Pattern::Tiling(tiling) => self.tile(path, transform, style, tiling, area),
             },
         }
-        if blended {
+        if layer {
             self.scene.pop_layer();
         }
+    }
+
+    /// Opens a layer over `area` if what is drawn next is blended or has to be cut to it, and
+    /// tells whether it did.
+    fn push_layer(&mut self, blend_mode: BlendMode, area: Rect, cut: bool) -> bool {
+        if blend_mode != BlendMode::Normal {
+            self.scene
+                .push_layer(Fill::NonZero, mix(blend_mode), 1.0, Affine::IDENTITY, &area);
+        } else if cut {
+            self.scene
+                .push_clip_layer(Fill::NonZero, Affine::IDENTITY, &area);
+        }
+        blend_mode != BlendMode::Normal || cut
     }
 
     fn paint(
@@ -543,13 +560,30 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         self.close_mask();
-        self.scene
-            .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
+        let sides = clip_path.path.segments();
+        let rectangle = sides.clone().count() == 4
+            && sides.clone().all(|side| match side {
+                PathSeg::Line(Line { p0, p1 }) => p0.x == p1.x || p0.y == p1.y,
+                _ => false,
+            });
+        let mut inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        if rectangle {
+            inside = inside.intersect(clip_path.path.bounding_box());
+        } else {
+            self.scene.push_clip_layer(
+                fill_rule(clip_path.fill),
+                Affine::IDENTITY,
+                &clip_path.path,
+            );
+        }
+        self.clips.push((inside, rectangle));
     }
 
     fn pop_clip(&mut self) {
         self.close_mask();
-        self.scene.pop_layer();
+        if let Some((_, false)) = self.clips.pop() {
+            self.scene.pop_layer();
+        }
     }
 
     fn push_transparency_group(
@@ -631,10 +665,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
             f64::from(image.width()),
             f64::from(image.height()),
         );
-        let area = props
-            .transform
-            .transform_rect_bbox(frame)
-            .intersect(self.bounds);
+        let (area, cut) = self.visible(props.transform.transform_rect_bbox(frame));
         if area.is_zero_area() {
             return;
         }
@@ -647,16 +678,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         );
 
         self.set_mask(props.soft_mask.as_ref());
-        let blended = props.blend_mode != BlendMode::Normal;
-        if blended {
-            self.scene.push_layer(
-                Fill::NonZero,
-                mix(props.blend_mode),
-                1.0,
-                Affine::IDENTITY,
-                &area,
-            );
-        }
+        let layer = self.push_layer(props.blend_mode, area, cut);
         match image {
             Image::Raster(raster) => {
                 if let Some(picture) = self.raster(&raster, target) {
@@ -713,7 +735,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
                 );
             }
         }
-        if blended {
+        if layer {
             self.scene.pop_layer();
         }
     }
