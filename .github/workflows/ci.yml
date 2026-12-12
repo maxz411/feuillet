@@ -19,4 +19,24 @@ jobs:
           rustup default stable
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
-      - run: cargo check --locked --lib --target wasm32-unknown-unknown
+      - run: cargo clippy --locked --lib --target wasm32-unknown-unknown
+      - run: cargo test --locked --test frames
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Install the wasm-bindgen CLI matching Cargo.lock
+        run: |
+          tool=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$tool.tar.gz" -o cli.tar.gz
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  cli.tar.gz" | sha256sum --check
+          tar -xzf cli.tar.gz "$tool/wasm-bindgen"
+          echo "$PWD/$tool" >> "$GITHUB_PATH"
+      - run: node web/build.mjs
+      - run: npm ci --prefix web
+      - run: npm test --prefix web

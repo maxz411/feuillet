@@ -14,7 +14,7 @@ use hayro_interpret::{
     ImageDrawProps, LumaData, MaskType, Paint, RasterImage, SoftMask, StrokeProps,
 };
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Dashes, Line, PathSeg, Rect, Shape, Stroke};
+use vello::kurbo::{Affine, BezPath, Dashes, Rect, Shape, Stroke};
 use vello::peniko::color::DynamicColor;
 use vello::peniko::{
     self, Blob, BrushRef, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType,
@@ -26,13 +26,13 @@ const MAX_TEXTURE: f64 = 4096.0;
 /// A tiling pattern needing more copies than this is left unpainted.
 const MAX_TILES: i64 = 20_000;
 /// The thinnest a stroked path and a stroked glyph may get, in pixels.
-const MIN_PATH_STROKE: f64 = 1.0;
+pub(crate) const MIN_PATH_STROKE: f64 = 1.0;
 const MIN_TEXT_STROKE: f64 = 0.25;
 /// The sizes of text, in pixels per em, that are fitted to the pixel grid: smaller has no
 /// detail to fit, larger shows no difference.
-const HINTED_SIZES: std::ops::RangeInclusive<f64> = 4.0..=128.0;
+pub(crate) const HINTED_SIZES: std::ops::RangeInclusive<f64> = 4.0..=128.0;
 /// The units per em of the glyph outlines hayro hands out.
-const UNITS_PER_EM: f64 = 1000.0;
+pub(crate) const UNITS_PER_EM: f64 = 1000.0;
 
 /// What outlives one page's scene: glyph outlines, and the pixels of images that some scene
 /// still shows.
@@ -43,19 +43,9 @@ pub(crate) struct Cache {
     /// `None` is a glyph whose font cannot be fitted.
     hinted: HashMap<(u128, u32), Option<Arc<BezPath>>>,
     hinted_scale: f64,
-    images: HashMap<ImageKey, CachedImage>,
-}
-
-/// The image stream, the size it was decoded for, and for a stencil the color it is painted in.
-type ImageKey = (u128, (u32, u32), [u8; 4]);
-
-/// An image's pixels are owned by the scenes drawing it and go away with them.
-struct CachedImage {
-    pixels: WeakBlob<u8>,
-    width: u32,
-    height: u32,
-    quality: ImageQuality,
-    scale: Affine,
+    /// Hayro's key only identifies the stream. The draw's color space and transfer
+    /// function affect the pixels, so always verify those before reusing an atlas slot.
+    images: HashMap<(u128, u32, u32), WeakBlob<u8>>,
 }
 
 /// A decoded image and the scale that makes it cover the frame the PDF gives it.
@@ -68,57 +58,99 @@ impl Cache {
     /// Drops what no scene drawn at `scale` will use: the pixels of images no scene shows
     /// any more, and outlines fitted to another scale's pixels.
     pub(crate) fn prepare(&mut self, scale: f64) {
-        self.images
-            .retain(|_, image| image.pixels.upgrade().is_some());
+        self.images.retain(|_, image| image.upgrade().is_some());
         if self.hinted_scale != scale {
             self.hinted.clear();
             self.hinted_scale = scale;
         }
     }
 
-    fn picture(&self, key: &ImageKey) -> Option<Picture> {
-        let cached = self.images.get(key)?;
-        Some(Picture {
-            image: brush(
-                cached.pixels.upgrade()?,
-                cached.width,
-                cached.height,
-                cached.quality,
-            ),
-            scale: cached.scale,
-        })
-    }
-
-    fn keep(
+    fn picture(
         &mut self,
-        key: ImageKey,
-        pixels: Vec<u8>,
-        (width, height): (u32, u32),
+        stream: u128,
+        (w, h): (u32, u32),
         interpolate: bool,
         scale: (f32, f32),
+        sample: impl Fn(u32, u32) -> [u8; 4],
     ) -> Picture {
-        let pixels = Blob::new(Arc::new(pixels));
+        // Some filters ignore Hayro's target dimensions. Bound the *decoded* texture,
+        // preserving the original mapping even when only one axis has to shrink.
+        let width = w.min(MAX_TEXTURE as u32);
+        let height = h.min(MAX_TEXTURE as u32);
+        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        if (width, height) == (w, h) {
+            for y in 0..height {
+                for x in 0..width {
+                    data.extend(sample(x, y));
+                }
+            }
+        } else {
+            for y in 0..height {
+                for x in 0..width {
+                    data.extend(box_sample(&sample, (w, h), (width, height), (x, y)));
+                }
+            }
+        }
+
+        let key = (stream, width, height);
+        let pixels = self
+            .images
+            .get(&key)
+            .and_then(WeakBlob::upgrade)
+            .filter(|cached| cached.data() == data)
+            .unwrap_or_else(|| {
+                let pixels = Blob::new(Arc::new(data));
+                self.images.insert(key, pixels.downgrade());
+                pixels
+            });
         let quality = if interpolate {
             ImageQuality::Medium
         } else {
             ImageQuality::Low
         };
-        let scale = Affine::scale_non_uniform(f64::from(scale.0), f64::from(scale.1));
-        self.images.insert(
-            key,
-            CachedImage {
-                pixels: pixels.downgrade(),
-                width,
-                height,
-                quality,
-                scale,
-            },
-        );
         Picture {
             image: brush(pixels, width, height, quality),
-            scale,
+            scale: Affine::scale_non_uniform(
+                f64::from(scale.0) * f64::from(w) / f64::from(width),
+                f64::from(scale.1) * f64::from(h) / f64::from(height),
+            ),
         }
     }
+}
+
+/// Integrate each texel's overlap in premultiplied color, then restore straight alpha.
+/// Coordinates are integer multiples of 1/destination_size in source pixel space.
+fn box_sample(
+    sample: &impl Fn(u32, u32) -> [u8; 4],
+    (w, h): (u32, u32),
+    (width, height): (u32, u32),
+    (x, y): (u32, u32),
+) -> [u8; 4] {
+    let coverage = |at: u32, src: u32, dst: u32| {
+        let start = u64::from(at) * u64::from(src);
+        let end = start + u64::from(src);
+        let unit = u64::from(dst);
+        (start / unit..end.div_ceil(unit))
+            .map(move |i| (i as u32, end.min((i + 1) * unit) - start.max(i * unit)))
+    };
+    let mut rgb = [0u64; 3];
+    let mut alpha = 0;
+    for (row, dy) in coverage(y, h, height) {
+        for (col, dx) in coverage(x, w, width) {
+            let pixel = sample(col, row);
+            let weight = dx * dy * u64::from(pixel[3]);
+            alpha += weight;
+            for i in 0..3 {
+                rgb[i] += u64::from(pixel[i]) * weight;
+            }
+        }
+    }
+    if alpha == 0 {
+        return [0; 4];
+    }
+    let area = u64::from(w) * u64::from(h);
+    let [r, g, b] = rgb.map(|sum| ((sum + alpha / 2) / alpha) as u8);
+    [r, g, b, ((alpha + area / 2) / area) as u8]
 }
 
 fn brush(pixels: Blob<u8>, width: u32, height: u32, quality: ImageQuality) -> ImageBrush {
@@ -140,13 +172,9 @@ pub(crate) struct SceneDevice<'s, 'a> {
     hinting: HintingCache,
     /// Everything drawn lies inside this rectangle of the scene's space.
     bounds: Rect,
-    /// For each open clip path, the part of the bounds inside the rectangular ones so far, and
-    /// whether this one is a rectangle. A layer costs every pixel it covers, so a rectangle
-    /// gets none: only what is drawn across its edges is clipped, each to its own extent.
+    /// Active rectangular bounds and whether the clip can omit a layer. A rectangle on
+    /// whole pixel edges only needs to clip the operations that cross those edges.
     clips: Vec<(Rect, bool)>,
-    /// The soft mask of the drawing operations so far, whose layer is still open: consecutive
-    /// operations under one mask share one layer.
-    mask: Option<SoftMask<'a>>,
     /// The soft mask of each open transparency group.
     groups: Vec<Option<SoftMask<'a>>>,
 }
@@ -165,13 +193,8 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             hinting: HintingCache::new(),
             bounds,
             clips: Vec::new(),
-            mask: None,
             groups: Vec::new(),
         }
-    }
-
-    pub(crate) fn finish(&mut self) {
-        self.close_mask();
     }
 
     /// The part of something covering `area` that the bounds and the rectangular clip paths
@@ -180,31 +203,6 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
         let visible = area.intersect(inside);
         (visible, visible != area)
-    }
-
-    fn set_mask(&mut self, mask: Option<&SoftMask<'a>>) {
-        if self.mask.as_ref() == mask {
-            return;
-        }
-        self.close_mask();
-        if let Some(mask) = mask {
-            self.scene.push_layer(
-                Fill::NonZero,
-                Mix::Normal,
-                1.0,
-                Affine::IDENTITY,
-                &self.bounds,
-            );
-            self.mask = Some(mask.clone());
-        }
-    }
-
-    /// Must run before anything that opens or closes a layer, to keep layers nested.
-    fn close_mask(&mut self) {
-        if let Some(mask) = self.mask.take() {
-            self.apply_mask(&mask);
-            self.scene.pop_layer();
-        }
     }
 
     /// Masks what the current layer holds so far. Transfer functions are not applied.
@@ -235,17 +233,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             ),
         }
         mask.interpret(self);
-        self.close_mask();
         self.scene.pop_layer();
-    }
-
-    /// Runs drawing instructions of their own (a Type 3 glyph) inside the current operation,
-    /// keeping its soft mask layer open around them.
-    fn nested(&mut self, draw: impl FnOnce(&mut Self)) {
-        let outer = self.mask.take();
-        draw(self);
-        self.close_mask();
-        self.mask = outer;
     }
 
     fn draw(&mut self, path: &BezPath, transform: Affine, props: &DrawProps<'a>, style: &Style) {
@@ -261,8 +249,8 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             return;
         }
 
-        self.set_mask(props.soft_mask.as_ref());
-        let layer = self.push_layer(props.blend_mode, area, cut);
+        let mask = props.soft_mask.as_ref();
+        let layer = self.push_layer(props.blend_mode, mask.is_some(), area, cut);
         match &props.paint {
             Paint::Color(paint) => {
                 self.paint(path, transform, style, color(&paint.to_rgba()).into(), None);
@@ -272,22 +260,32 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
                 Pattern::Tiling(tiling) => self.tile(path, transform, style, tiling, area),
             },
         }
+        if let Some(mask) = mask {
+            self.apply_mask(mask);
+        }
         if layer {
             self.scene.pop_layer();
         }
     }
 
-    /// Opens a layer over `area` if what is drawn next is blended or has to be cut to it, and
-    /// tells whether it did.
-    fn push_layer(&mut self, blend_mode: BlendMode, area: Rect, cut: bool) -> bool {
-        if blend_mode != BlendMode::Normal {
-            self.scene
-                .push_layer(Fill::NonZero, mix(blend_mode), 1.0, Affine::IDENTITY, &area);
-        } else if cut {
-            self.scene
-                .push_clip_layer(Fill::NonZero, Affine::IDENTITY, &area);
+    /// Mask each draw separately, then blend the masked source into its actual backdrop.
+    /// Keep the layer's own edges outside the antialiased outline, except at a real clip.
+    fn push_layer(&mut self, blend: BlendMode, masked: bool, area: Rect, cut: bool) -> bool {
+        if !masked && blend == BlendMode::Normal && !cut {
+            return false;
         }
-        blend_mode != BlendMode::Normal || cut
+        let bounds = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        let layer = area
+            .inflate(1.0 / self.scale, 1.0 / self.scale)
+            .intersect(bounds);
+        if masked || blend != BlendMode::Normal {
+            self.scene
+                .push_layer(Fill::NonZero, mix(blend), 1.0, Affine::IDENTITY, &layer);
+        } else {
+            self.scene
+                .push_clip_layer(Fill::NonZero, Affine::IDENTITY, &layer);
+        }
+        true
     }
 
     fn paint(
@@ -408,7 +406,7 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             tiling.bbox.y1,
             y_step,
         );
-        if columns.saturating_mul(rows) > MAX_TILES {
+        if rows == 0 || columns == 0 || columns.saturating_mul(rows) > MAX_TILES {
             return;
         }
 
@@ -420,48 +418,18 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
             tiling.matrix.transform_rect_bbox(tiling.bbox),
         );
         tiling.interpret(&mut device, tiling.matrix);
-        device.finish();
 
         self.scene
             .push_layer(style, Mix::Normal, tiling.opacity, transform, path);
         let from_pattern = tiling.matrix.inverse();
-        for row in first_row..first_row + rows {
-            for column in first_column..first_column + columns {
+        for row in first_row..=first_row.saturating_add(rows - 1) {
+            for column in first_column..=first_column.saturating_add(columns - 1) {
                 let offset = Affine::translate((column as f64 * x_step, row as f64 * y_step));
                 self.scene
                     .append(&cell, Some(tiling.matrix * offset * from_pattern));
             }
         }
         self.scene.pop_layer();
-    }
-
-    fn stroke(&self, props: &StrokeProps, transform: Affine, min_width: f64) -> Stroke {
-        let (x, y) = x_y_advances(&transform);
-        let pixels_per_unit = x.length().max(y.length()) * self.scale;
-        let mut width = f64::from(props.line_width);
-        if pixels_per_unit > 0.0 && width * pixels_per_unit < min_width {
-            width = min_width / pixels_per_unit;
-        }
-        // A dash pattern far below a pixel is solid to the eye and endless to dash.
-        let period: f32 = props.dash_array.iter().map(|dash| dash.abs()).sum();
-        let dash_pattern = if f64::from(period) * pixels_per_unit >= 0.1 {
-            props
-                .dash_array
-                .iter()
-                .map(|dash| f64::from(*dash))
-                .collect()
-        } else {
-            Dashes::new()
-        };
-        Stroke {
-            width,
-            join: props.line_join,
-            miter_limit: f64::from(props.miter_limit),
-            start_cap: props.line_cap,
-            end_cap: props.line_cap,
-            dash_pattern,
-            dash_offset: f64::from(props.dash_offset),
-        }
     }
 
     fn outline(&mut self, glyph: &OutlineGlyph) -> Arc<BezPath> {
@@ -495,19 +463,15 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
     }
 
     fn raster(&mut self, raster: &RasterImage<'_>, target: (u32, u32)) -> Option<Picture> {
-        let key = (raster.cache_key(), target, [0; 4]);
-        if let Some(picture) = self.cache.picture(&key) {
-            return Some(picture);
-        }
         let mut picture = None;
         raster.with_rgba(
             |image, alpha| {
-                picture = Some(self.cache.keep(
-                    key,
-                    rgba(&image, alpha.as_ref()),
+                picture = Some(self.cache.picture(
+                    raster.cache_key(),
                     (image.width(), image.height()),
                     image.interpolate(),
                     image.scale_factors(),
+                    |x, y| rgba(&image, alpha.as_ref(), x, y),
                 ));
             },
             Some(target),
@@ -517,28 +481,22 @@ impl<'s, 'a> SceneDevice<'s, 'a> {
 
     /// A stencil as an image of one color, opaque where the stencil paints.
     fn stencil(&mut self, stream: u128, stencil: &LumaData, [r, g, b, a]: [u8; 4]) -> Picture {
-        let key = (stream, (stencil.width, stencil.height), [r, g, b, a]);
-        if let Some(picture) = self.cache.picture(&key) {
-            return picture;
-        }
-        let pixels = stencil
-            .data
-            .iter()
-            .flat_map(|cover| [r, g, b, (u16::from(*cover) * u16::from(a) / 255) as u8])
-            .collect();
-        self.cache.keep(
-            key,
-            pixels,
+        self.cache.picture(
+            stream,
             (stencil.width, stencil.height),
             stencil.interpolate,
             stencil.scale_factors,
+            |x, y| {
+                let cover = stencil.data[y as usize * stencil.width as usize + x as usize];
+                [r, g, b, (u16::from(cover) * u16::from(a) / 255) as u8]
+            },
         )
     }
 }
 
 impl<'a> Device<'a> for SceneDevice<'_, 'a> {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        let (fill, stroke) = match draw_mode {
+        let (fill, stroke_props) = match draw_mode {
             DrawMode::Fill(rule) => (Some(rule), None),
             DrawMode::Stroke(stroke) => (None, Some(stroke)),
             DrawMode::FillAndStroke(rule, stroke) => (Some(rule), Some(stroke)),
@@ -552,35 +510,36 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
                 &Style::Fill(fill_rule(*rule)),
             );
         }
-        if let Some(stroke) = stroke {
-            let stroke = self.stroke(stroke, props.transform, MIN_PATH_STROKE);
+        if let Some(stroke_props) = stroke_props {
+            let stroke = stroke(stroke_props, props.transform, MIN_PATH_STROKE, self.scale);
             self.draw(path, props.transform, &props, &Style::Stroke(stroke));
         }
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        self.close_mask();
-        let sides = clip_path.path.segments();
-        let rectangle = sides.clone().count() == 4
-            && sides.clone().all(|side| match side {
-                PathSeg::Line(Line { p0, p1 }) => p0.x == p1.x || p0.y == p1.y,
-                _ => false,
-            });
+        self.scene
+            .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
+        let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        self.clips.push((inside, false));
+    }
+
+    // Hayro distinguishes a single rectangular contour from a general path. Two
+    // disjoint closed lines can also have four axis-aligned edges but enclose nothing.
+    fn push_clip_rect(&mut self, rect: &Rect) {
+        let pixels = Affine::scale(self.scale).transform_rect_bbox(*rect);
+        let aligned = pixels == pixels.round();
         let mut inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
-        if rectangle {
-            inside = inside.intersect(clip_path.path.bounding_box());
+        if aligned {
+            inside = inside.intersect(*rect);
         } else {
-            self.scene.push_clip_layer(
-                fill_rule(clip_path.fill),
-                Affine::IDENTITY,
-                &clip_path.path,
-            );
+            // Apply fractional coverage once to all the paint within this clip.
+            self.scene
+                .push_clip_layer(Fill::NonZero, Affine::IDENTITY, rect);
         }
-        self.clips.push((inside, rectangle));
+        self.clips.push((inside, aligned));
     }
 
     fn pop_clip(&mut self) {
-        self.close_mask();
         if let Some((_, false)) = self.clips.pop() {
             self.scene.pop_layer();
         }
@@ -594,7 +553,6 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         _isolated: bool,
         _knockout: bool,
     ) {
-        self.close_mask();
         self.scene.push_layer(
             Fill::NonZero,
             mix(blend_mode),
@@ -606,7 +564,6 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
     }
 
     fn pop_transparency_group(&mut self) {
-        self.close_mask();
         if let Some(Some(mask)) = self.groups.pop() {
             self.apply_mask(&mask);
         }
@@ -619,41 +576,43 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
-        let (fill, stroke) = match draw_mode {
+        let (fill, stroke_props) = match draw_mode {
             DrawMode::Fill(_) => (true, None),
             DrawMode::Stroke(stroke) => (false, Some(stroke)),
             DrawMode::FillAndStroke(_, stroke) => (true, Some(stroke)),
             DrawMode::Invisible => return,
         };
-        // A stroke follows the unfitted outline, so text that is also stroked is not fitted.
-        let fit = stroke.is_none() && glyph_run.writing_mode() == WritingMode::Horizontal;
+        // Hayro may deliver the fill and the stroke in separate callbacks. Fit both
+        // to the same outline and baseline, independent of which paint was requested.
+        let fit = glyph_run.writing_mode() == WritingMode::Horizontal;
         for glyph in glyph_run.glyphs() {
             match &**glyph {
                 Glyph::Outline(outline) => {
-                    let transform = props.transform * glyph.transform();
-                    if fit {
-                        let (outline, transform) = self.fitted(outline, transform);
-                        self.draw(&outline, transform, &props, &Style::Fill(Fill::NonZero));
-                        continue;
-                    }
-                    let outline = self.outline(outline);
+                    let original = props.transform * glyph.transform();
+                    let (outline, transform) = if fit {
+                        self.fitted(outline, original)
+                    } else {
+                        (self.outline(outline), original)
+                    };
                     if fill {
                         self.draw(&outline, transform, &props, &Style::Fill(Fill::NonZero));
                     }
-                    if let Some(stroke) = stroke {
+                    if let Some(stroke_props) = stroke_props {
                         // The line width is measured in text space, not in the glyph's.
-                        let stroke = self.stroke(stroke, props.transform, MIN_TEXT_STROKE);
+                        let stroke =
+                            stroke(stroke_props, props.transform, MIN_TEXT_STROKE, self.scale);
+                        let offset = transform.translation() - original.translation();
                         self.draw(
                             &(glyph.transform() * (*outline).clone()),
-                            props.transform,
+                            Affine::translate(offset) * props.transform,
                             &props,
                             &Style::Stroke(stroke),
                         );
                     }
                 }
-                Glyph::Type3(type3) => self.nested(|device| {
-                    type3.interpret(device, props.transform, glyph.transform(), &props.paint);
-                }),
+                Glyph::Type3(type3) => {
+                    type3.interpret(self, props.transform, glyph.transform(), &props.paint);
+                }
             }
         }
     }
@@ -677,8 +636,8 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
             pixels(y.length() * frame.height() * resolution),
         );
 
-        self.set_mask(props.soft_mask.as_ref());
-        let layer = self.push_layer(props.blend_mode, area, cut);
+        let mask = props.soft_mask.as_ref();
+        let layer = self.push_layer(props.blend_mode, mask.is_some(), area, cut);
         match image {
             Image::Raster(raster) => {
                 if let Some(picture) = self.raster(&raster, target) {
@@ -708,7 +667,7 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
                             let pattern = DrawProps {
                                 transform: props.transform,
                                 paint: paint.clone(),
-                                soft_mask: props.soft_mask.clone(),
+                                soft_mask: None,
                                 blend_mode: BlendMode::Normal,
                             };
                             self.draw(
@@ -734,6 +693,9 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
                     Some(target),
                 );
             }
+        }
+        if let Some(mask) = mask {
+            self.apply_mask(mask);
         }
         if layer {
             self.scene.pop_layer();
@@ -765,48 +727,67 @@ fn pixels(length: f64) -> u32 {
     length.ceil().clamp(1.0, MAX_TEXTURE) as u32
 }
 
-/// Interleaves an image's color with its alpha, which may be stored at another resolution.
-fn rgba(image: &ImageData, alpha: Option<&LumaData>) -> Vec<u8> {
-    let (width, height) = (image.width() as usize, image.height() as usize);
-    let mut pixels = Vec::with_capacity(width * height * 4);
-    for y in 0..height {
-        for x in 0..width {
-            let at = y * width + x;
-            let rgb = match image {
-                ImageData::Rgb(rgb) => rgb.data.get(at * 3..at * 3 + 3),
-                ImageData::Luma(luma) => luma.data.get(at..at + 1),
-            };
-            let alpha = alpha.map_or(255, |alpha| {
-                let row = y * alpha.height as usize / height;
-                let column = x * alpha.width as usize / width;
-                alpha
-                    .data
-                    .get(row * alpha.width as usize + column)
-                    .copied()
-                    .unwrap_or(255)
-            });
-            match rgb {
-                Some([r, g, b]) => pixels.extend([*r, *g, *b, alpha]),
-                Some([gray]) => pixels.extend([*gray, *gray, *gray, alpha]),
-                _ => pixels.extend([0; 4]),
-            }
+/// Sample color and an optional alpha plane, which can have a different resolution.
+fn rgba(image: &ImageData, alpha: Option<&LumaData>, x: u32, y: u32) -> [u8; 4] {
+    let at = y as usize * image.width() as usize + x as usize;
+    let alpha = alpha.map_or(255, |alpha| {
+        let row = u64::from(y) * u64::from(alpha.height) / u64::from(image.height());
+        let col = u64::from(x) * u64::from(alpha.width) / u64::from(image.width());
+        alpha.data[(row * u64::from(alpha.width) + col) as usize]
+    });
+    match image {
+        ImageData::Rgb(rgb) => {
+            let i = 3 * at;
+            [rgb.data[i], rgb.data[i + 1], rgb.data[i + 2], alpha]
+        }
+        ImageData::Luma(luma) => {
+            let gray = luma.data[at];
+            [gray, gray, gray, alpha]
         }
     }
-    pixels
 }
 
-fn color(color: &hayro_interpret::color::AlphaColor) -> Color {
+pub(crate) fn stroke(props: &StrokeProps, transform: Affine, min_width: f64, scale: f64) -> Stroke {
+    let (x, y) = x_y_advances(&transform);
+    let pixels_per_unit = x.length().max(y.length()) * scale;
+    let mut width = f64::from(props.line_width);
+    if pixels_per_unit > 0.0 && width * pixels_per_unit < min_width {
+        width = min_width / pixels_per_unit;
+    }
+    // A dash pattern far below a pixel is solid to the eye and endless to dash.
+    let period: f32 = props.dash_array.iter().map(|dash| dash.abs()).sum();
+    let dash_pattern = if f64::from(period) * pixels_per_unit >= 0.1 {
+        props
+            .dash_array
+            .iter()
+            .map(|dash| f64::from(*dash))
+            .collect()
+    } else {
+        Dashes::new()
+    };
+    Stroke {
+        width,
+        join: props.line_join,
+        miter_limit: f64::from(props.miter_limit),
+        start_cap: props.line_cap,
+        end_cap: props.line_cap,
+        dash_pattern,
+        dash_offset: f64::from(props.dash_offset),
+    }
+}
+
+pub(crate) fn color(color: &hayro_interpret::color::AlphaColor) -> Color {
     Color::new(color.components())
 }
 
-fn fill_rule(rule: FillRule) -> Fill {
+pub(crate) fn fill_rule(rule: FillRule) -> Fill {
     match rule {
         FillRule::NonZero => Fill::NonZero,
         FillRule::EvenOdd => Fill::EvenOdd,
     }
 }
 
-fn mix(blend_mode: BlendMode) -> Mix {
+pub(crate) fn mix(blend_mode: BlendMode) -> Mix {
     match blend_mode {
         BlendMode::Normal => Mix::Normal,
         BlendMode::Multiply => Mix::Multiply,

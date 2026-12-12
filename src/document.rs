@@ -8,7 +8,7 @@ use crate::device::{Cache, SceneDevice};
 
 /// A PDF file whose pages can be turned into vello scenes.
 pub struct Document {
-    pdf: Pdf,
+    pub(crate) pdf: std::sync::Arc<Pdf>,
     cache: Cache,
 }
 
@@ -16,7 +16,7 @@ impl Document {
     /// Reads a PDF from its bytes.
     pub fn new(data: Vec<u8>) -> Result<Self, LoadPdfError> {
         Ok(Self {
-            pdf: Pdf::new(data)?,
+            pdf: std::sync::Arc::new(Pdf::new(data)?),
             cache: Cache::default(),
         })
     }
@@ -55,7 +55,6 @@ impl Document {
         self.cache.prepare(scale);
         let mut device = SceneDevice::new(&mut scene, &mut self.cache, scale, bounds);
         interpret_page(page, &mut context, &mut device);
-        device.finish();
         scene
     }
 }
