@@ -9,7 +9,7 @@ use web_sys::{CanvasRenderingContext2d, ImageData, OffscreenCanvasRenderingConte
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(
-        typescript_type = "CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D"
+        typescript_type = "WindowInstance<'CanvasRenderingContext2D'> | OffscreenCanvasRenderingContext2D"
     )]
     pub type Canvas2D;
 }

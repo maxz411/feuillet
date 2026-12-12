@@ -99,6 +99,32 @@ fn software_clips() {
     let mut v = CpuViewer::new(from_content(CLIP));
     v.resize(128, 128);
     check_clip(v.render().unwrap());
+    v.open(from_content(RECT));
+    check_rect(v.render().unwrap());
+}
+
+const RECT: &str =
+    "q 10.5 700.5 50 100 re W n 0 g 0 684 128 128 re f 1 0 0 rg 0 684 128 128 re f Q";
+
+fn check_rect(pixels: &[u8]) {
+    for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i % 128, i / 128);
+        let x_coverage = match x {
+            10 | 60 => 0.5,
+            11..60 => 1.,
+            _ => 0.,
+        };
+        let y_coverage = match y {
+            11 | 111 => 0.5,
+            12..111 => 1.,
+            _ => 0.,
+        };
+        let paper = (255. * (1. - x_coverage * y_coverage)) as u8;
+        assert!(
+            pixel[0] == 255 && pixel[1].abs_diff(paper) <= 1 && pixel[1] == pixel[2],
+            "{x} {y} {pixel:?}"
+        );
+    }
 }
 
 // The top half of the 612x812 page has a triangular clip. A black fill sits
@@ -218,6 +244,8 @@ fn gpu_frames() {
     let mut v = Viewer::new(&device, from_content(CLIP)).unwrap();
     v.resize(128, 128);
     check_clip(&render(&mut v));
+    v.open(from_content(RECT));
+    check_rect(&render(&mut v));
     v.open(from_content(BLEND));
     check_blend(&render(&mut v));
     v.open(from_content(FORM));

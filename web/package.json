@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node smoke.mjs"
+    "test": "tsc --noEmit --strict --lib ESNext,DOM dom.ts && tsc --noEmit --strict --lib ESNext,WebWorker worker.ts && node smoke.mjs"
   },
   "devDependencies": {
-    "playwright-core": "1.66.0"
+    "playwright-core": "1.66.0",
+    "typescript": "5.9.3"
   }
 }

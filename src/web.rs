@@ -6,9 +6,15 @@ use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 use crate::kurbo::{Point, Vec2};
 use crate::{Document, wgpu};
 
+// Worker TypeScript libraries intentionally omit window-only constructors.
+#[wasm_bindgen(typescript_custom_section)]
+const CANVAS_TYPES: &str = r#"
+type WindowInstance<K extends string> = typeof globalThis extends Record<K, { prototype: infer T }> ? T : never;
+"#;
+
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "HTMLCanvasElement | OffscreenCanvas")]
+    #[wasm_bindgen(typescript_type = "WindowInstance<'HTMLCanvasElement'> | OffscreenCanvas")]
     pub type Canvas;
 }
 

@@ -127,6 +127,24 @@ impl Default for Band {
     }
 }
 
+fn run_samples<'a>(alpha: &'a mut Vec<u8>, offset: &mut u32, width: u32) -> &'a mut [u8] {
+    let len = width as usize * 4;
+    if *offset == SOLID {
+        *offset = (alpha.len() / 4) as u32;
+        alpha.resize(alpha.len() + len, 255);
+    }
+    &mut alpha[*offset as usize * 4..][..len]
+}
+
+fn mask_sample(sample: &mut u8, coverage: &mut f32, opacity: f32) {
+    if *coverage == 1. || *sample == 0 {
+        return;
+    }
+    let a = f32::from(*sample) / 255. * opacity;
+    *sample = (f32::from(*sample) * *coverage).round() as u8;
+    *coverage *= (1. - a) / (1. - a * *coverage);
+}
+
 impl Band {
     pub fn reset(&mut self, w: u32, h: u32) {
         self.size = (w, h);
@@ -152,18 +170,78 @@ impl Band {
                 self.runs.truncate(start);
                 return;
             }
+            self.clip_rect(start, shift.transform_rect_bbox(r.intersect(band)));
+        } else if let Draw::Clip(path, rule) = shape {
+            self.clips.reset();
+            self.clips
+                .push_clip_path(*path, &mut self.generator, *rule, local, None);
+            self.clip_path(start);
         }
-        self.clips.reset();
-        match shape {
-            Draw::Clip(path, rule) => {
-                self.clips
-                    .push_clip_path(*path, &mut self.generator, *rule, local, None)
+        let mut i = start;
+        for j in start..self.runs.len() {
+            if self.runs[j][1] != 0 {
+                self.runs[i] = self.runs[j];
+                i += 1;
             }
-            Draw::Rect(r) => self
-                .clips
-                .push_clip_rect(&shift.transform_rect_bbox(*r), &mut self.generator),
-            _ => unreachable!(),
         }
+        self.runs.truncate(i);
+    }
+
+    // Rectangular form bounds are common in charts. Crop a run by adjusting
+    // its position and length. Only the four edges need a coverage history.
+    fn clip_rect(&mut self, start: usize, r: Rect) {
+        let (w, h) = self.size;
+        self.mask.clear();
+        self.mask.resize((2 * (w + h)) as usize, -1.);
+        let left = r.x0.floor() as u32;
+        let right = r.x1.ceil() as u32;
+        for [pos, width, offset, color] in self.runs[start..].iter_mut().rev() {
+            let x = *pos & 65535;
+            let y = *pos >> 16;
+            let x0 = x.max(left);
+            let x1 = (x + *width).min(right);
+            if x0 >= x1 || y + 4 <= r.y0 as u32 || f64::from(y) >= r.y1 {
+                *width = 0;
+                continue;
+            }
+            *pos += x0 - x;
+            *width = x1 - x0;
+            *offset = offset.saturating_add(x0 - x);
+            if f64::from(x0) >= r.x0
+                && f64::from(x1) <= r.x1
+                && f64::from(y) >= r.y0
+                && f64::from(y + 4) <= r.y1
+            {
+                continue;
+            }
+            let samples = run_samples(&mut self.storage.alphas, offset, *width);
+            let opacity = (*color >> 24) as f32 / 255.;
+            for (x, column) in (x0..x1).zip(samples.as_chunks_mut::<4>().0) {
+                let dx = (r.x1.min(f64::from(x + 1)) - r.x0.max(f64::from(x))).max(0.);
+                for (y, sample) in (y..y + 4).zip(column) {
+                    let dy = (r.y1.min(f64::from(y + 1)) - r.y0.max(f64::from(y))).max(0.);
+                    if dy == 0. {
+                        *sample = 0;
+                        continue;
+                    }
+                    let slot = if dx < 1. {
+                        2 * y + u32::from(x != left)
+                    } else if dy < 1. {
+                        2 * h + 2 * x + u32::from(y != r.y0 as u32)
+                    } else {
+                        continue;
+                    };
+                    let m = &mut self.mask[slot as usize];
+                    if *m < 0. {
+                        *m = (dx * dy) as f32;
+                    }
+                    mask_sample(sample, m, opacity);
+                }
+            }
+        }
+    }
+
+    fn clip_path(&mut self, start: usize) {
         let clip = self.clips.get().unwrap().path;
         if clip.strips.is_empty() {
             self.runs.truncate(start);
@@ -199,28 +277,11 @@ impl Band {
                 *width = 0;
                 continue;
             }
-            if *offset == SOLID {
-                *offset = (alpha.len() / 4) as u32;
-                alpha.resize(alpha.len() + m.len(), 255);
-            }
             let opacity = (*color >> 24) as f32 / 255.;
-            for (sample, coverage) in alpha[*offset as usize * 4..].iter_mut().zip(m) {
-                if *coverage == 1. || *sample == 0 {
-                    continue;
-                }
-                let a = f32::from(*sample) / 255. * opacity;
-                *sample = (f32::from(*sample) * *coverage).round() as u8;
-                *coverage *= (1. - a) / (1. - a * *coverage);
+            for (sample, coverage) in run_samples(alpha, offset, *width).iter_mut().zip(m) {
+                mask_sample(sample, coverage, opacity);
             }
         }
-        let mut i = start;
-        for j in start..self.runs.len() {
-            if self.runs[j][1] != 0 {
-                self.runs[i] = self.runs[j];
-                i += 1;
-            }
-        }
-        self.runs.truncate(i);
     }
 
     fn emit(&mut self, color: Color) {
