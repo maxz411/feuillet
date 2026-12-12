@@ -29,12 +29,12 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 mod web_cpu;
 
-pub use cpu::CpuViewer;
+pub use cpu::{Cpu, CpuViewer};
 pub use document::Document;
 pub use hayro_interpret::hayro_syntax::LoadPdfError;
 pub use vello;
 pub use vello::{kurbo, wgpu};
-pub use viewer::{Viewer, Viewport};
+pub use viewer::{Gpu, MAX_ZOOM, MIN_ZOOM, Viewer, Viewport};
 
 /// Why a complete frame could not be produced.
 #[derive(Debug, thiserror::Error)]

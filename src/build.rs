@@ -45,10 +45,11 @@ pub(crate) struct Page {
     pub glyphs: Vec<OutlineGlyph>,
     ids: HashMap<u128, usize>,
     complex: bool,
+    stroked_text: bool,
 }
 
 impl Page {
-    fn read<'a>(pdf: &'a Pdf, index: usize, cache: &InterpreterCache<'a>) -> Option<Self> {
+    fn read<'a>(pdf: &'a Pdf, index: usize, cache: &InterpreterCache<'a>) -> Drawing {
         let page = &pdf.pages()[index];
         let (w, h) = page.render_dimensions();
         let mut list = Self::default();
@@ -62,7 +63,13 @@ impl Page {
         );
         interpret_page(page, &mut ctx, &mut list);
         list.ids = HashMap::new();
-        (!list.complex).then_some(list)
+        if list.complex {
+            Drawing::Full {
+                stroked_text: list.stroked_text,
+            }
+        } else {
+            Drawing::Simple(Box::new((list, Rasterizer::default())))
+        }
     }
 
     fn solid(&mut self, props: &DrawProps<'_>) -> Option<Color> {
@@ -94,6 +101,7 @@ impl<'a> Device<'a> for Page {
         }
         if !matches!(mode, DrawMode::Fill(_)) {
             self.complex = true;
+            self.stroked_text = true;
             return;
         }
         let Some(color) = self.solid(&props) else {
@@ -157,22 +165,21 @@ pub(crate) struct Request {
     pub origin: vello::kurbo::Vec2,
 }
 
+enum Drawing {
+    Simple(Box<(Page, Rasterizer)>),
+    Full { stroked_text: bool },
+}
+
 #[derive(Default)]
 struct Cache {
-    pages: HashMap<usize, Option<(Page, Rasterizer)>>,
+    pages: HashMap<usize, Drawing>,
 }
 
 impl Cache {
-    fn page<'a>(
-        &mut self,
-        pdf: &'a Pdf,
-        cache: &InterpreterCache<'a>,
-        i: usize,
-    ) -> Option<&mut (Page, Rasterizer)> {
+    fn page<'a>(&mut self, pdf: &'a Pdf, cache: &InterpreterCache<'a>, i: usize) -> &mut Drawing {
         self.pages
             .entry(i)
-            .or_insert_with(|| Page::read(pdf, i, cache).map(|page| (page, Rasterizer::default())))
-            .as_mut()
+            .or_insert_with(|| Page::read(pdf, i, cache))
     }
     fn prepare<'a>(
         &mut self,
@@ -186,10 +193,9 @@ impl Cache {
         let end = request.visible.last().map_or(0, |p| p.0 + 4);
         self.pages.retain(|i, _| (start..end).contains(i));
         for &(i, paper) in &request.visible {
-            if let Some((page, rasterizer)) = self.page(pdf, cache, i) {
-                rasterizer.page(&mut coverage, page, paper, request.zoom);
-            } else {
-                coverage.complex.push((i, paper));
+            match self.page(pdf, cache, i) {
+                Drawing::Simple(pair) => pair.1.page(&mut coverage, &pair.0, paper, request.zoom),
+                Drawing::Full { stroked_text } => coverage.complex.push((i, paper, *stroked_text)),
             }
         }
         coverage
@@ -231,9 +237,9 @@ impl Pages {
                             Err(std::sync::mpsc::TryRecvError::Empty) => {}
                         }
                         if !cache.pages.contains_key(&i)
-                            && let Some((page, rasterizer)) = cache.page(&pdf, &interpreter, i)
+                            && let Drawing::Simple(pair) = cache.page(&pdf, &interpreter, i)
                         {
-                            rasterizer.fit(page, request.zoom);
+                            pair.1.fit(&pair.0, request.zoom);
                         }
                     }
                 }

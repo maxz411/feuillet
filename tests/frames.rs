@@ -5,7 +5,6 @@ use feuillet::{
     kurbo::{Point, Vec2},
     wgpu,
 };
-use std::ops::DerefMut;
 
 fn document() -> Document {
     let mut page = String::from("0.22 0.4 0.6 rg 12 13 590 780 re f 1 g ");
@@ -16,10 +15,14 @@ fn document() -> Document {
         ));
     }
     page.push_str("1 0 0 RG 0.4 w 0 7 m 90 320 12 628 345 743 c S");
+    from_content(&page)
+}
+
+fn from_content(page: &str) -> Document {
     let mut pdf = "%PDF-1.7\n".to_string();
     let objects=[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 812] /Resources << /Font << /F 6 0 R >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 812] /Resources << /ExtGState << /M << /BM /Multiply >> >> /Font << /F 6 0 R >> >> >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 405 812] /Contents 5 0 R >>".into(),
         format!("<< /Length {} >>\nstream\n{page}\nendstream",page.len()),
@@ -49,16 +52,16 @@ const MOTION: &[(f64, f64)] = &[
     (1.001, 0.),
     (1.37, 0.),
 ];
-fn step(viewer: &mut Viewport, (zoom, scroll): (f64, f64)) {
+fn step<V>(viewer: &mut Viewport<V>, (zoom, scroll): (f64, f64)) {
     viewer.zoom_to(zoom, Point::ZERO);
     viewer.scroll_by(Vec2::new(0., scroll));
 }
 
-fn compare<V: DerefMut<Target = Viewport>>(
-    mut viewer: V,
-    mut reference: V,
-    mut open: impl FnMut(&mut V),
-    mut render: impl FnMut(&mut V) -> Vec<u8>,
+fn compare<V>(
+    mut viewer: Viewport<V>,
+    mut reference: Viewport<V>,
+    mut open: impl FnMut(&mut Viewport<V>),
+    mut render: impl FnMut(&mut Viewport<V>) -> Vec<u8>,
 ) {
     viewer.resize(711, 513);
     reference.resize(711, 513);
@@ -82,6 +85,45 @@ fn compare<V: DerefMut<Target = Viewport>>(
         let differences = moving.iter().zip(&fresh).filter(|(a, b)| a != b).count();
         assert_eq!(differences, 0, "at step {i} after {motion:?}");
     }
+}
+
+#[test]
+fn software_clips() {
+    let mut v = CpuViewer::new(from_content(CLIP));
+    v.resize(128, 128);
+    check_clip(v.render().unwrap());
+}
+
+// The top half of the 612x812 page has a triangular clip. A black fill sits
+// underneath a red one, so even a partially covered edge must have no black.
+const CLIP: &str =
+    "q 0 812 m 128 812 l 0 684 l h W n 0 g 0 684 128 128 re f 1 0 0 rg 0 684 128 128 re f Q";
+const BLEND: &str =
+    "1 0 0 rg 0 684 128 128 re f q 0 684 50.5 128 re W n /M gs 0 0 1 rg 0 684 128 128 re f Q";
+
+fn check_clip(pixels: &[u8]) {
+    let pixel = |x: usize| &pixels[(128 * 25 + x) * 4..][..4];
+    assert_eq!(pixel(10), &[255, 0, 0, 255]);
+    assert_eq!(pixel(112), &[255, 255, 255, 255]);
+    let edge = pixel(102);
+    assert!(
+        edge[0] == 255 && edge[1].abs_diff(128) < 3 && edge[1] == edge[2],
+        "{edge:?}"
+    );
+}
+
+#[test]
+fn software_blend() {
+    let mut v = CpuViewer::new(from_content(BLEND));
+    v.resize(128, 128);
+    check_blend(v.render().unwrap());
+}
+
+fn check_blend(pixels: &[u8]) {
+    let pixel = |x: usize| &pixels[(128 * 25 + x) * 4..][..4];
+    assert_eq!(pixel(49), &[0, 0, 0, 255]);
+    assert_eq!(pixel(51), &[255, 0, 0, 255]);
+    assert!(pixel(50)[0].abs_diff(128) < 3, "{:?}", pixel(50));
 }
 
 #[test]
@@ -109,44 +151,50 @@ fn gpu_frames() {
         ..Default::default()
     }))
     .unwrap();
-    let viewer = || Viewer::new(&device, document()).unwrap();
-    compare(
-        viewer(),
-        viewer(),
-        |v| v.open(document()),
-        |v| {
-            let texture = v.render(&device, &queue).unwrap();
-            let stride = (texture.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: u64::from(stride) * u64::from(texture.height()),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(stride),
-                        rows_per_image: None,
-                    },
+    let render = |v: &mut Viewer| -> Vec<u8> {
+        let texture = v.render(&device, &queue).unwrap();
+        let stride = (texture.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(stride) * u64::from(texture.height()),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
                 },
-                texture.size(),
-            );
-            queue.submit([encoder.finish()]);
-            buffer
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            let pixels = buffer.slice(..).get_mapped_range().unwrap();
-            pixels
-                .chunks(stride as usize)
-                .flat_map(|row| &row[..texture.width() as usize * 4])
-                .copied()
-                .collect()
-        },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let pixels = buffer.slice(..).get_mapped_range().unwrap();
+        pixels
+            .chunks(stride as usize)
+            .flat_map(|row| &row[..texture.width() as usize * 4])
+            .copied()
+            .collect()
+    };
+    let mut v = Viewer::new(&device, from_content(CLIP)).unwrap();
+    v.resize(128, 128);
+    check_clip(&render(&mut v));
+    v.open(from_content(BLEND));
+    check_blend(&render(&mut v));
+    v.open(document());
+    compare(
+        v,
+        Viewer::new(&device, document()).unwrap(),
+        |v| v.open(document()),
+        render,
     );
 }

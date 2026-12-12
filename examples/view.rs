@@ -4,12 +4,14 @@
 //!
 //! Scroll with the wheel, the arrow keys, Page Up and Page Down, Home and End. Zoom with
 //! the buttons, a pinch, Ctrl and the wheel or + and -. Press 0 to fit the width.
+//! Tab or Shift-Tab moves between the page and the buttons. Enter or Space
+//! activates a focused button, and Escape returns focus to the page.
 
 use std::error::Error;
 use std::sync::Arc;
 
 use feuillet::kurbo::{Point, Vec2};
-use feuillet::{Document, Viewer, wgpu};
+use feuillet::{Document, MAX_ZOOM, MIN_ZOOM, Viewer, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -42,10 +44,18 @@ const DISPLAY: &str = r#"
     let edge = length(max(d, vec2f(0))) + min(max(d.x, d.y), 0.0) - 10;
     let shadow = 0.22 * exp(-0.28 * max(edge, 0.0));
     let light = controls[0].w * exp(-dot(pt - controls[1].xy, pt - controls[1].xy) / 340);
-    let fill = vec3f(0.13, 0.14, 0.16) + light;
+    // The last two components identify the focused and disabled button.
+    let side = select(-1.0, 1.0, pt.x >= 0);
+    let disabled = controls[1].w == side;
+    let fill = vec3f(0.13, 0.14, 0.16) + select(light, 0.0, disabled);
     let q = abs(vec2f(abs(pt.x) - 18, pt.y));
     let icon = min(max(q.x - 7, q.y - 1), select(8.0, max(q.y - 7, q.x - 1), pt.x > 0));
-    let ink = mix(fill, vec3f(1), saturate(0.5 - icon * scale));
+    let glyph = select(vec3f(1), vec3f(0.55), disabled);
+    var ink = mix(fill, glyph, saturate(0.5 - icon * scale));
+    if controls[1].z == side {
+        let ring = abs(length(q) - 14.0) - 1.0;
+        ink = mix(ink, vec3f(0.5, 0.81, 1.0), saturate(0.5 - ring * scale));
+    }
     return vec4f(mix(paper.rgb * (1 - shadow), ink, saturate(0.5 - edge * scale)), 1);
 }
 "#;
@@ -80,12 +90,25 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu:
 
 #[derive(Clone, Copy, PartialEq)]
 enum Zoom {
-    In,
-    Out,
+    In = 1,
+    Out = -1,
 }
 
 impl Zoom {
+    fn disabled(zoom: f64) -> Option<Self> {
+        if zoom >= MAX_ZOOM {
+            Some(Self::In)
+        } else if zoom <= MIN_ZOOM {
+            Some(Self::Out)
+        } else {
+            None
+        }
+    }
+
     fn apply(self, viewer: &mut Viewer, center: Point) {
+        if Self::disabled(viewer.zoom()) == Some(self) {
+            return;
+        }
         let factor = if self == Self::In { 1.25 } else { 0.8 };
         let zoom = viewer.zoom() * factor;
         viewer.zoom_to(zoom, center);
@@ -103,6 +126,7 @@ struct Gpu {
     viewer: Viewer,
     cursor: Point,
     pressed: Option<Zoom>,
+    focus: Option<Zoom>,
 }
 
 struct App {
@@ -164,6 +188,7 @@ impl Gpu {
             viewer,
             cursor: Point::ZERO,
             pressed: None,
+            focus: None,
         })
     }
 
@@ -191,6 +216,27 @@ impl Gpu {
         })
     }
 
+    fn update_controls(&self) {
+        let hovered = self.hovered();
+        let disabled = Zoom::disabled(self.viewer.zoom());
+        self.window
+            .set_cursor(if hovered.is_some() && hovered != disabled {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            });
+        let hint = match disabled.filter(|button| [hovered, self.focus].contains(&Some(*button))) {
+            Some(Zoom::In) => " · Maximum zoom reached. Press - to zoom out.",
+            Some(Zoom::Out) => " · Minimum zoom reached. Press + to zoom in.",
+            None => "",
+        };
+        self.window.set_title(&format!(
+            "feuillet: page {} of {}{hint}",
+            self.viewer.page() + 1,
+            self.viewer.page_count()
+        ));
+    }
+
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -203,13 +249,22 @@ impl Gpu {
         };
         let (center, scale) = self.buttons();
         let cursor = (self.cursor - center) / scale;
-        let light = match self.hovered() {
+        let disabled = Zoom::disabled(self.viewer.zoom());
+        let light = match self.hovered().filter(|button| Some(*button) != disabled) {
             None => 0.0,
             Some(button) if self.pressed == Some(button) => 0.38,
             Some(_) => 0.18,
         };
+        let side = |button: Option<Zoom>| button.map_or(0.0, |b| b as i8 as f64);
         let controls = [
-            center.x, center.y, scale, light, cursor.x, cursor.y, 0.0, 0.0,
+            center.x,
+            center.y,
+            scale,
+            light,
+            cursor.x,
+            cursor.y,
+            side(self.focus),
+            side(disabled),
         ];
         self.queue.write_buffer(
             &self.controls,
@@ -296,24 +351,18 @@ impl ApplicationHandler for App {
                 return;
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let was_over = gpu.hovered().is_some();
+                let previous = gpu.hovered();
                 gpu.cursor = Point::new(position.x, position.y);
-                let over = gpu.hovered().is_some();
-                if !was_over && !over {
+                if gpu.hovered() == previous {
+                    if previous.is_some() {
+                        gpu.window.request_redraw();
+                    }
                     return;
                 }
-                gpu.window.set_cursor(if over {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
-                });
-                gpu.window.request_redraw();
-                return;
             }
             WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
                 gpu.pressed = None;
                 gpu.cursor = Point::ZERO;
-                gpu.window.set_cursor(CursorIcon::Default);
             }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
@@ -321,7 +370,10 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 if state.is_pressed() {
-                    gpu.pressed = gpu.hovered();
+                    gpu.focus = None;
+                    gpu.pressed = gpu
+                        .hovered()
+                        .filter(|button| Some(*button) != Zoom::disabled(zoom));
                 } else if let Some(button) = gpu.pressed.take()
                     && gpu.hovered() == Some(button)
                 {
@@ -348,11 +400,26 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let viewer = &mut gpu.viewer;
                 match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::Tab) => {
+                        gpu.focus = match (gpu.focus, self.modifiers.shift_key()) {
+                            (None, false) | (Some(Zoom::In), true) => Some(Zoom::Out),
+                            (None, true) | (Some(Zoom::Out), false) => Some(Zoom::In),
+                            _ => None,
+                        };
+                    }
+                    Key::Named(NamedKey::Escape) => gpu.focus = None,
+                    Key::Named(key @ (NamedKey::Enter | NamedKey::Space)) => {
+                        if let Some(button) = gpu.focus {
+                            button.apply(viewer, center);
+                        } else if key == NamedKey::Space {
+                            viewer.scroll_by(Vec2::new(0.0, page));
+                        }
+                    }
                     Key::Named(NamedKey::ArrowDown) => viewer.scroll_by(Vec2::new(0.0, STEP)),
                     Key::Named(NamedKey::ArrowUp) => viewer.scroll_by(Vec2::new(0.0, -STEP)),
                     Key::Named(NamedKey::ArrowRight) => viewer.scroll_by(Vec2::new(STEP, 0.0)),
                     Key::Named(NamedKey::ArrowLeft) => viewer.scroll_by(Vec2::new(-STEP, 0.0)),
-                    Key::Named(NamedKey::PageDown | NamedKey::Space) => {
+                    Key::Named(NamedKey::PageDown) => {
                         viewer.scroll_by(Vec2::new(0.0, page));
                     }
                     Key::Named(NamedKey::PageUp) => viewer.scroll_by(Vec2::new(0.0, -page)),
@@ -376,11 +443,7 @@ impl ApplicationHandler for App {
             }
             _ => return,
         }
-        gpu.window.set_title(&format!(
-            "feuillet: page {} of {}",
-            gpu.viewer.page() + 1,
-            gpu.viewer.page_count()
-        ));
+        gpu.update_controls();
         gpu.window.request_redraw();
     }
 }

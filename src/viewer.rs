@@ -1,17 +1,21 @@
 use crate::{Document, build::Pages, coverage::Coverage, gpu::Compositor};
-use std::ops::{Deref, DerefMut, Range};
+use std::ops::Range;
 use vello::kurbo::{Affine, Point, Rect, Size, Vec2};
 use vello::peniko::{Color, Fill};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
 /// The space between two pages, in points.
 const GAP: f64 = 12.0;
-const MIN_ZOOM: f64 = 0.05;
-const MAX_ZOOM: f64 = 64.0;
+/// Smallest supported number of physical pixels per point.
+pub const MIN_ZOOM: f64 = 0.05;
+/// Largest supported number of physical pixels per point.
+pub const MAX_ZOOM: f64 = 64.0;
 const BACKGROUND: Color = Color::from_rgb8(0x52, 0x52, 0x52);
 
 /// Layout and input shared by the GPU and CPU viewers. All coordinates are physical pixels.
-pub struct Viewport {
+pub struct Viewport<T> {
+    pub(crate) backend: T,
+    pub(crate) coverage: Coverage,
     pub(crate) document: Document,
     drawings: Pages,
     pages: Vec<Rect>,
@@ -22,11 +26,13 @@ pub struct Viewport {
     shown: Option<((u32, u32), f64, Vec2)>,
 }
 
-impl Viewport {
-    pub(crate) fn new(document: Document) -> Self {
+impl<T> Viewport<T> {
+    pub(crate) fn with_backend(document: Document, backend: T) -> Self {
         let (pages, extent) = column(&document);
         let drawings = Pages::new(document.pdf.clone());
         Self {
+            backend,
+            coverage: Coverage::default(),
             document,
             drawings,
             pages,
@@ -133,7 +139,7 @@ impl Viewport {
         Rect::from_origin_size(corner.to_point(), page.size() * self.zoom)
     }
 
-    pub(crate) fn prepare(&mut self, coverage: &mut Coverage) -> Result<(), crate::RenderError> {
+    pub(crate) fn prepare(&mut self) -> Result<(), crate::RenderError> {
         if self.size.0.max(self.size.1) > 32768
             || u64::from(self.size.0) * u64::from(self.size.1) > 128 * 1024 * 1024
         {
@@ -150,9 +156,11 @@ impl Viewport {
             zoom: self.zoom,
             visible: visible.map(|i| (i, self.place(&self.pages[i]))).collect(),
         };
-        *coverage = self
-            .drawings
-            .prepare(&self.document.pdf, request, std::mem::take(coverage))?;
+        self.coverage = self.drawings.prepare(
+            &self.document.pdf,
+            request,
+            std::mem::take(&mut self.coverage),
+        )?;
         Ok(())
     }
     /// Where the column's top left corner falls in the viewport, in whole pixels so that
@@ -207,25 +215,14 @@ fn column(document: &Document) -> (Vec<Rect>, Size) {
 }
 
 /// A GPU viewer. The host owns the device, queue, and presentation.
-pub struct Viewer {
-    view: Viewport,
+pub type Viewer = Viewport<Gpu>;
+
+/// GPU resources owned by a [`Viewer`].
+pub struct Gpu {
     compositor: Compositor,
-    coverage: Coverage,
     renderer: Renderer,
     frame: Option<wgpu::Texture>,
     complex: std::collections::HashMap<usize, (f64, Scene)>,
-}
-
-impl Deref for Viewer {
-    type Target = Viewport;
-    fn deref(&self) -> &Viewport {
-        &self.view
-    }
-}
-impl DerefMut for Viewer {
-    fn deref_mut(&mut self) -> &mut Viewport {
-        &mut self.view
-    }
 }
 
 impl Viewer {
@@ -237,20 +234,21 @@ impl Viewer {
                 ..Default::default()
             },
         )?;
-        Ok(Self {
-            view: Viewport::new(document),
-            compositor: Compositor::new(device),
-            coverage: Coverage::default(),
-            renderer,
-            frame: None,
-            complex: Default::default(),
-        })
+        Ok(Self::with_backend(
+            document,
+            Gpu {
+                compositor: Compositor::new(device),
+                renderer,
+                frame: None,
+                complex: Default::default(),
+            },
+        ))
     }
 
     pub fn open(&mut self, document: Document) {
-        self.complex.clear();
+        self.backend.complex.clear();
         self.coverage = Coverage::default();
-        self.view.replace(document);
+        self.replace(document);
     }
     /// Draw every visible page at the requested zoom, returning a sampleable RGBA8 texture.
     pub fn render(
@@ -258,42 +256,46 @@ impl Viewer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<&wgpu::Texture, crate::RenderError> {
-        let (width, height) = self.view.size;
+        let (width, height) = self.size;
         if width.max(height) > device.limits().max_texture_dimension_2d {
             return Err(crate::RenderError::Size);
         }
-        if self.view.is_final()
-            && let Some(ref frame) = self.frame
+        if self.is_final()
+            && let Some(ref frame) = self.backend.frame
         {
             return Ok(frame);
         }
-        self.view.prepare(&mut self.coverage)?;
+        // The render can fail after reallocating or writing the target.
+        self.shown = None;
+        self.prepare()?;
         let size = wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
-        if self.frame.as_ref().is_none_or(|f| f.size() != size) {
-            self.frame = Some(frame(device, size));
+        if self.backend.frame.as_ref().is_none_or(|f| f.size() != size) {
+            self.backend.frame = Some(frame(device, size));
         }
-        let frame = self.frame.as_ref().unwrap();
+        let frame = self.backend.frame.as_ref().unwrap();
         let target = frame.create_view(&Default::default());
         let complex = &self.coverage.complex;
-        let zoom = self.view.zoom;
-        self.complex
-            .retain(|i, (z, _)| *z == zoom && complex.iter().any(|(idx, _)| i == idx));
+        let zoom = self.zoom;
+        self.backend
+            .complex
+            .retain(|i, (z, _)| *z == zoom && complex.iter().any(|(idx, ..)| i == idx));
         if !complex.is_empty() {
             let mut scene = Scene::new();
-            for &(index, paper) in complex {
+            for &(index, paper, _) in complex {
                 scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &paper);
                 let onto = Affine::translate(paper.origin().to_vec2()) * Affine::scale(zoom);
                 let (_, drawing) = self
+                    .backend
                     .complex
                     .entry(index)
-                    .or_insert_with(|| (zoom, self.view.document.page_scene(index, zoom)));
+                    .or_insert_with(|| (zoom, self.document.page_scene(index, zoom)));
                 scene.append(drawing, Some(onto));
             }
-            self.renderer.render_to_texture(
+            self.backend.renderer.render_to_texture(
                 device,
                 queue,
                 &scene,
@@ -306,9 +308,10 @@ impl Viewer {
                 },
             )?;
         }
-        self.compositor
+        self.backend
+            .compositor
             .draw(device, queue, &target, &self.coverage, complex.is_empty())?;
-        self.view.finish();
+        self.shown = Some(self.key());
         Ok(frame)
     }
 }

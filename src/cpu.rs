@@ -5,50 +5,36 @@ use crate::{
 };
 use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro_interpret::util::TransformExt;
-use std::ops::{Deref, DerefMut};
 use vello::kurbo::Affine;
 use vello::peniko::Color;
 
 /// A viewer that draws directly to an RGBA pixel buffer on the CPU.
-pub struct CpuViewer {
-    view: Viewport,
-    coverage: Coverage,
-    pixels: Vec<[u8; 4]>,
-}
+pub type CpuViewer = Viewport<Cpu>;
 
-impl Deref for CpuViewer {
-    type Target = Viewport;
-    fn deref(&self) -> &Viewport {
-        &self.view
-    }
-}
-impl DerefMut for CpuViewer {
-    fn deref_mut(&mut self) -> &mut Viewport {
-        &mut self.view
-    }
+/// Software framebuffer owned by a [`CpuViewer`].
+pub struct Cpu {
+    pixels: Vec<[u8; 4]>,
 }
 
 impl CpuViewer {
     pub fn new(document: Document) -> Self {
-        Self {
-            view: Viewport::new(document),
-            coverage: Coverage::default(),
-            pixels: Vec::new(),
-        }
+        Self::with_backend(document, Cpu { pixels: Vec::new() })
     }
     pub fn open(&mut self, document: Document) {
         self.coverage = Coverage::default();
-        self.view.replace(document);
+        self.replace(document);
     }
 
     /// Returns tightly packed, opaque RGBA8 rows, from the top left.
     pub fn render(&mut self) -> Result<&[u8], crate::RenderError> {
-        if !self.view.is_final() {
+        if !self.is_final() {
             #[cfg(target_arch = "wasm32")]
-            let was_simple = self.coverage.complex.is_empty();
-            self.view.prepare(&mut self.coverage)?;
-            let (width, height) = self.view.size;
-            self.pixels.resize(width as usize * height as usize, [0; 4]);
+            let previous = (self.coverage.complex.is_empty(), self.coverage.white);
+            self.prepare()?;
+            let (width, height) = self.size;
+            self.backend
+                .pixels
+                .resize(width as usize * height as usize, [0; 4]);
             let clear = self.coverage.complex.is_empty();
             #[cfg(not(target_arch = "wasm32"))]
             let dirty = 0..height as usize;
@@ -56,39 +42,45 @@ impl CpuViewer {
             let mut dirty = 0..height as usize;
             #[cfg(target_arch = "wasm32")]
             if clear
-                && was_simple
-                && let Some(shift) = self.view.row_shift()
+                && previous == (true, self.coverage.white)
+                && let Some(shift) = self.row_shift()
             {
                 // Move only complete, pixel-aligned rows. The retained bands are
                 // anchored to the document, so drawing them again is identical.
                 let rows = shift.unsigned_abs() as usize;
                 let offset = rows * width as usize;
-                let end = self.pixels.len();
+                let end = self.backend.pixels.len();
                 if shift > 0 {
-                    self.pixels.copy_within(..end - offset, offset);
+                    self.backend.pixels.copy_within(..end - offset, offset);
                     dirty.end = rows;
                 } else {
-                    self.pixels.copy_within(offset.., 0);
+                    self.backend.pixels.copy_within(offset.., 0);
                     dirty.start = height as usize - rows;
                 }
             }
             if !clear {
                 let mut ctx = RenderContext::new(width as u16, height as u16);
                 let cache = hayro::RenderCache::new();
-                for &(i, paper) in &self.coverage.complex {
-                    let page = &self.view.document.pdf.pages()[i];
+                for &(i, paper, stroked_text) in &self.coverage.complex {
+                    let page = &self.document.pdf.pages()[i];
                     ctx.take_current_state();
                     ctx.reset_mask();
                     ctx.set_paint(Color::WHITE);
                     ctx.fill_rect(&paper);
                     let transform = Affine::translate(paper.origin().to_vec2())
-                        * Affine::scale(self.view.zoom())
+                        * Affine::scale(self.zoom())
                         * page.initial_transform(true).to_kurbo();
                     hayro::render_into(
                         page,
                         &cache,
                         &Default::default(),
-                        &Default::default(),
+                        // Hayro fits fills only. On pages with stroked text use
+                        // the original contours for both passes, without cache snapping.
+                        &hayro::RenderSettings {
+                            hinting: !stroked_text,
+                            glyph_caching: !stroked_text,
+                            ..Default::default()
+                        },
                         &mut ctx,
                         transform,
                     );
@@ -98,7 +90,7 @@ impl CpuViewer {
                     PixmapMut::new(
                         width as u16,
                         height as u16,
-                        bytemuck::cast_slice_mut(&mut self.pixels),
+                        bytemuck::cast_slice_mut(&mut self.backend.pixels),
                     )
                     .unwrap(),
                     &mut Resources::new(),
@@ -110,12 +102,8 @@ impl CpuViewer {
             }
             #[cfg(not(target_arch = "wasm32"))]
             use rayon::prelude::*;
-            #[cfg(not(target_arch = "wasm32"))]
-            let chunks = self.pixels.par_chunks_mut(width as usize * ROWS);
-            #[cfg(target_arch = "wasm32")]
-            let chunks = self.pixels.chunks_mut(width as usize * ROWS);
             let bands = &self.coverage.bands;
-            chunks.enumerate().for_each(|(i, pixels)| {
+            let paint = |(i, pixels): (usize, &mut [[u8; 4]])| {
                 let first = i * ROWS;
                 let start = first.max(dirty.start);
                 let end = (first + pixels.len() / width as usize).min(dirty.end);
@@ -135,10 +123,33 @@ impl CpuViewer {
                 for band in bands[i..].iter().take(2) {
                     compose(band, pixels, y);
                 }
-            });
-            self.view.finish();
+            };
+            let stride = width as usize * ROWS;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(pool) = crate::coverage::POOL.as_ref() {
+                pool.install(|| {
+                    self.backend
+                        .pixels
+                        .par_chunks_mut(stride)
+                        .enumerate()
+                        .for_each(paint)
+                });
+            } else {
+                self.backend
+                    .pixels
+                    .chunks_mut(stride)
+                    .enumerate()
+                    .for_each(paint);
+            }
+            #[cfg(target_arch = "wasm32")]
+            self.backend
+                .pixels
+                .chunks_mut(stride)
+                .enumerate()
+                .for_each(paint);
+            self.finish();
         }
-        Ok(bytemuck::cast_slice(&self.pixels))
+        Ok(bytemuck::cast_slice(&self.backend.pixels))
     }
 }
 

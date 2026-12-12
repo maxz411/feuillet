@@ -3,7 +3,6 @@
 
 use feuillet::kurbo::{Point, Vec2};
 use feuillet::{CpuViewer, Document, Viewer, Viewport, wgpu};
-use std::ops::DerefMut;
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,9 +51,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn measure<V: DerefMut<Target = Viewport>>(
-    mut v: V,
-    mut render: impl FnMut(&mut V),
+fn measure<V>(
+    mut v: Viewport<V>,
+    mut render: impl FnMut(&mut Viewport<V>),
     page: usize,
     zoom: f64,
 ) {
@@ -66,7 +65,7 @@ fn measure<V: DerefMut<Target = Viewport>>(
     render(&mut v);
     println!("First frame {:?}", cold.elapsed());
     let mut next = Instant::now();
-    let mut frame = |v: &mut V| {
+    let mut frame = |v: &mut Viewport<V>| {
         while Instant::now() < next {
             std::hint::spin_loop()
         }

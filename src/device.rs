@@ -172,8 +172,7 @@ pub(crate) struct SceneDevice<'s, 'a> {
     hinting: HintingCache,
     /// Everything drawn lies inside this rectangle of the scene's space.
     bounds: Rect,
-    /// Active rectangular bounds and whether the clip can omit a layer. A rectangle on
-    /// whole pixel edges only needs to clip the operations that cross those edges.
+    /// Active bounds and whether a general path opened a clip layer.
     clips: Vec<(Rect, bool)>,
     /// The soft mask of each open transparency group.
     groups: Vec<Option<SoftMask<'a>>>,
@@ -520,27 +519,20 @@ impl<'a> Device<'a> for SceneDevice<'_, 'a> {
         self.scene
             .push_clip_layer(fill_rule(clip_path.fill), Affine::IDENTITY, &clip_path.path);
         let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
-        self.clips.push((inside, false));
+        self.clips.push((inside, true));
     }
 
     // Hayro distinguishes a single rectangular contour from a general path. Two
     // disjoint closed lines can also have four axis-aligned edges but enclose nothing.
     fn push_clip_rect(&mut self, rect: &Rect) {
-        let pixels = Affine::scale(self.scale).transform_rect_bbox(*rect);
-        let aligned = pixels == pixels.round();
-        let mut inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
-        if aligned {
-            inside = inside.intersect(*rect);
-        } else {
-            // Apply fractional coverage once to all the paint within this clip.
-            self.scene
-                .push_clip_layer(Fill::NonZero, Affine::IDENTITY, rect);
-        }
-        self.clips.push((inside, aligned));
+        // Keep the original backdrop accessible to Multiply and other blends.
+        // Vello clip layers isolate these draws, even at fully covered pixels.
+        let inside = self.clips.last().map_or(self.bounds, |clip| clip.0);
+        self.clips.push((inside.intersect(*rect), false));
     }
 
     fn pop_clip(&mut self) {
-        if let Some((_, false)) = self.clips.pop() {
+        if let Some((_, true)) = self.clips.pop() {
             self.scene.pop_layer();
         }
     }

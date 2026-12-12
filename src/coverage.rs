@@ -21,10 +21,25 @@ pub(crate) const SOLID: u32 = u32::MAX;
 
 pub(crate) const ROWS: usize = 128;
 
+// The host may be waiting for the interpreter from every thread of its
+// own Rayon pool. Never schedule the interpreter's work back onto that pool.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> =
+    std::sync::LazyLock::new(|| {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .thread_name(|i| format!("feuillet-{i}"))
+            .build()
+            .ok()
+    });
+
 #[derive(Default)]
 pub(crate) struct Coverage {
     pub size: (u32, u32),
-    pub complex: Vec<(usize, Rect)>,
+    pub complex: Vec<(usize, Rect, bool)>,
     pub bands: Vec<Band>,
     previous: Option<(u32, f64, f64, bool)>,
     pub white: bool,
@@ -86,6 +101,7 @@ pub(crate) struct Band {
     pub storage: StripStorage,
     generator: StripGenerator,
     clips: ClipContext,
+    mask: Vec<f32>,
 }
 
 impl Default for Band {
@@ -97,6 +113,7 @@ impl Default for Band {
             complete: false,
             generator: StripGenerator::new(1, 1, Level::new()),
             clips: ClipContext::new(),
+            mask: Vec::new(),
             size: (1, 1),
             runs: Vec::new(),
             storage: StripStorage::default(),
@@ -111,6 +128,84 @@ impl Band {
         self.storage.clear();
         self.generator.reset(w as u16, h as u16);
     }
+    // Clip the composited group once. Walk the draws from front to back,
+    // folding the clip into source-over weights. With remaining coverage m
+    // and source alpha a, this draw contributes ma. The layers behind it
+    // must contribute m(1-a) after attenuation by (1-ma).
+    fn clip(&mut self, start: usize, shape: &Draw<'_>, shift: Affine, local: Affine) {
+        if self.runs.len() == start {
+            return;
+        }
+        self.clips.reset();
+        match shape {
+            Draw::Clip(path, rule) => {
+                self.clips
+                    .push_clip_path(*path, &mut self.generator, *rule, local, None)
+            }
+            Draw::Rect(r) => self
+                .clips
+                .push_clip_rect(&shift.transform_rect_bbox(*r), &mut self.generator),
+            _ => unreachable!(),
+        }
+        let clip = self.clips.get().unwrap().path;
+        if clip.strips.is_empty() {
+            self.runs.truncate(start);
+            return;
+        }
+        let (w, h) = self.size;
+        let stride = w.next_multiple_of(4) as usize;
+        let mask = &mut self.mask;
+        mask.clear();
+        mask.resize(stride * h as usize, 0.);
+        let pos = |x: u16, y: u16| y as usize * stride + x as usize * 4;
+        visit_strip_fill_segments(
+            clip.strips,
+            RectU16::new(0, 0, w.div_ceil(4) as u16, h.div_ceil(4) as u16),
+            mask,
+            |mask, s| {
+                let dst = &mut mask[pos(s.x0(), s.y())..pos(s.x1(), s.y())];
+                let alpha = &clip.alphas[s.alpha_idx as usize..][..dst.len()];
+                for (v, &a) in dst.iter_mut().zip(alpha) {
+                    *v = f32::from(a) / 255.;
+                }
+            },
+            |mask, s| mask[pos(s.x0(), s.y())..pos(s.x1(), s.y())].fill(1.),
+        );
+        let alpha = &mut self.storage.alphas;
+        for [xy, width, offset, color] in self.runs[start..].iter_mut().rev() {
+            let at = pos(*xy as u16, (*xy >> 16) as u16);
+            let m = &mut mask[at..at + *width as usize * 4];
+            if m.iter().all(|&x| x == 1.) {
+                continue;
+            }
+            if m.iter().all(|&x| x == 0.) {
+                *width = 0;
+                continue;
+            }
+            if *offset == SOLID {
+                *offset = (alpha.len() / 4) as u32;
+                alpha.resize(alpha.len() + m.len(), 255);
+            }
+            let opacity = (*color >> 24) as f32 / 255.;
+            for (sample, coverage) in alpha[*offset as usize * 4..].iter_mut().zip(m) {
+                if *coverage == 1. || *sample == 0 {
+                    continue;
+                }
+                let a = f32::from(*sample) / 255. * opacity;
+                *sample = (f32::from(*sample) * *coverage).round() as u8;
+                *coverage *= (1. - a) / (1. - a * *coverage);
+            }
+        }
+        let mut i = start;
+        for j in start..self.runs.len() {
+            if self.runs[j][1] != 0 {
+                self.runs[i] = self.runs[j];
+                i += 1;
+            }
+        }
+        self.runs.truncate(i);
+    }
+
     fn emit(&mut self, color: Color) {
         let rgba = u32::from_le_bytes(color.to_rgba8().to_u8_array());
         let (w, h) = self.size;
@@ -275,11 +370,7 @@ impl Rasterizer {
                 Op::Pop => Draw::Pop,
             });
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let bands = out.bands.par_iter_mut();
-        #[cfg(target_arch = "wasm32")]
-        let bands = out.bands.iter_mut();
-        bands.for_each(|band| {
+        let draw_band = |band: &mut Band| {
             if !needs_drawing(band) {
                 return;
             }
@@ -289,7 +380,7 @@ impl Rasterizer {
             let shift = Affine::translate((0., -y));
             let local = shift * onto;
             let sheet = shift.transform_rect_bbox(paper);
-            band.clips.reset();
+
             if white {
                 // Clear to paper white and shade just the exposed margins.
                 let rect = Rect::new(0., 0., f64::from(w), ROWS as f64);
@@ -310,24 +401,15 @@ impl Rasterizer {
                     .generate_filled_rect_fast(&sheet, &mut band.storage, None);
                 band.emit(Color::WHITE);
             }
-            band.clips.push_clip_rect(&sheet, &mut band.generator);
-            let mut depth = 0;
+            let first = band.runs.len();
+            let mut clips = Vec::new();
+            let mut crosses_sheet = false;
             for draw in &draws {
                 match *draw {
-                    Draw::Clip(path, rule) => {
-                        band.clips
-                            .push_clip_path(path, &mut band.generator, rule, local, None);
-                        depth += 1;
-                    }
-                    Draw::Rect(rect) => {
-                        band.clips
-                            .push_clip_rect(&shift.transform_rect_bbox(rect), &mut band.generator);
-                        depth += 1;
-                    }
+                    Draw::Clip(..) | Draw::Rect(_) => clips.push((band.runs.len(), draw)),
                     Draw::Pop => {
-                        if depth > 0 {
-                            band.clips.pop_clip();
-                            depth -= 1;
+                        if let Some((start, shape)) = clips.pop() {
+                            band.clip(start, shape, shift, local);
                         }
                     }
                     Draw::Glyph {
@@ -339,18 +421,14 @@ impl Rasterizer {
                         if bounds.y1 <= y || bounds.y0 >= bottom {
                             continue;
                         }
-                        let clip = if depth == 0 && paper.contains_rect(bounds) {
-                            None
-                        } else {
-                            band.clips.get().map(|c| c.path)
-                        };
+                        crosses_sheet |= !paper.contains_rect(bounds);
                         band.generator.generate_filled_path(
                             path,
                             Fill::NonZero,
                             shift * transform,
                             None,
                             &mut band.storage,
-                            clip,
+                            None,
                         );
                         band.emit(color);
                     }
@@ -358,6 +436,7 @@ impl Rasterizer {
                         if bounds.y1 <= y || bounds.y0 >= bottom {
                             continue;
                         }
+                        crosses_sheet |= !paper.contains_rect(bounds);
                         let transform = local * p.transform;
                         if let DrawMode::Fill(rule) | DrawMode::FillAndStroke(rule, _) = &p.mode {
                             band.generator.generate_filled_path(
@@ -366,7 +445,7 @@ impl Rasterizer {
                                 transform,
                                 None,
                                 &mut band.storage,
-                                band.clips.get().map(|c| c.path),
+                                None,
                             );
                             band.emit(p.color);
                         }
@@ -378,13 +457,25 @@ impl Rasterizer {
                                 transform,
                                 None,
                                 &mut band.storage,
-                                band.clips.get().map(|c| c.path),
+                                None,
                             );
                             band.emit(p.color);
                         }
                     }
                 }
             }
-        });
+            for (start, shape) in clips.into_iter().rev() {
+                band.clip(start, shape, shift, local);
+            }
+            if crosses_sheet && !sheet.contains_rect(Rect::new(0., 0., w.into(), ROWS as f64)) {
+                band.clip(first, &Draw::Rect(paper), shift, local);
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pool) = POOL.as_ref() {
+            pool.install(|| out.bands.par_iter_mut().for_each(draw_band));
+            return;
+        }
+        out.bands.iter_mut().for_each(draw_band);
     }
 }
