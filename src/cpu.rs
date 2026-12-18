@@ -257,7 +257,13 @@ impl Document {
             page,
             &hayro::RenderCache::new(),
             &Default::default(),
-            &Default::default(),
+            // Snapshots bypass scene analysis. Keep fills and outlines aligned
+            // even when the page contains stroked text.
+            &hayro::RenderSettings {
+                hinting: false,
+                glyph_caching: false,
+                ..Default::default()
+            },
             &mut ctx,
             transform,
         );

@@ -31,13 +31,13 @@ unsafe extern "C" fn feuillet_close(doc: *mut Document) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn feuillet_count(doc: &Document) -> usize {
-    doc.page_count()
+extern "C" fn feuillet_count(doc: Option<&Document>) -> usize {
+    doc.map_or(0, Document::page_count)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn feuillet_snapshot(
-    doc: &Document,
+    doc: Option<&Document>,
     page: usize,
     left: f64,
     top: f64,
@@ -46,6 +46,7 @@ extern "C" fn feuillet_snapshot(
     edge: u16,
 ) -> *mut Snapshot {
     catch_unwind(AssertUnwindSafe(|| {
+        let doc = doc?;
         if page >= doc.page_count() {
             return None;
         }
@@ -66,16 +67,16 @@ extern "C" fn feuillet_snapshot(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn feuillet_width(image: &Snapshot) -> u16 {
-    image.width
+extern "C" fn feuillet_width(image: Option<&Snapshot>) -> u16 {
+    image.map_or(0, |image| image.width)
 }
 #[unsafe(no_mangle)]
-extern "C" fn feuillet_height(image: &Snapshot) -> u16 {
-    image.height
+extern "C" fn feuillet_height(image: Option<&Snapshot>) -> u16 {
+    image.map_or(0, |image| image.height)
 }
 #[unsafe(no_mangle)]
-extern "C" fn feuillet_rgba(image: &Snapshot) -> *const u8 {
-    image.pixels.as_ptr()
+extern "C" fn feuillet_rgba(image: Option<&Snapshot>) -> *const u8 {
+    image.map_or(std::ptr::null(), |image| image.pixels.as_ptr())
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn feuillet_release(image: *mut Snapshot) {

@@ -4,6 +4,7 @@
 typedef struct FeuilletDocument FeuilletDocument;
 typedef struct FeuilletSnapshot FeuilletSnapshot;
 // Input is copied. Use each document serially. Release each returned handle once.
+// Null handles return zero or null. Releasing a null handle is a no-op.
 FeuilletDocument *feuillet_open(const uint8_t *bytes, size_t length);
 void feuillet_close(FeuilletDocument *document);
 size_t feuillet_count(const FeuilletDocument *document);
