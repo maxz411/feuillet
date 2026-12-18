@@ -320,3 +320,18 @@ fn gpu_frames() {
         render,
     );
 }
+
+#[test]
+fn snapshot_uses_page_local_coordinates() {
+    use feuillet::kurbo::Rect;
+    let doc = pdf("", "1 0 0 rg 0 762 50 50 re f");
+    let area = Rect::new(0., 0., 100., 50.);
+    let image = doc.snapshot(1, area, 200).unwrap();
+    assert_eq!((image.width, image.height), (200, 100));
+    assert_eq!(&image.pixels[40..44], &[255, 0, 0, 255]);
+    assert_eq!(&image.pixels[640..644], &[255; 4]);
+    let crop = doc.snapshot(1, Rect::new(50., 0., 100., 50.), 100).unwrap();
+    assert!(crop.pixels.iter().all(|&v| v == 255));
+    assert!(doc.snapshot(2, area, 100).is_none());
+    assert!(doc.snapshot(1, Rect::ZERO, 100).is_none());
+}

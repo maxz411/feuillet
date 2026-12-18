@@ -22,6 +22,8 @@ mod coverage;
 mod cpu;
 mod device;
 mod document;
+#[cfg(not(target_arch = "wasm32"))]
+mod ffi;
 mod gpu;
 mod viewer;
 #[cfg(target_arch = "wasm32")]
@@ -29,7 +31,7 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 mod web_cpu;
 
-pub use cpu::{Cpu, CpuViewer};
+pub use cpu::{Cpu, CpuViewer, Snapshot};
 pub use document::Document;
 pub use hayro_interpret::hayro_syntax::LoadPdfError;
 pub use vello;
