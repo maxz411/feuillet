@@ -8,6 +8,9 @@ typedef struct FeuilletSnapshot FeuilletSnapshot;
 FeuilletDocument *feuillet_open(const uint8_t *bytes, size_t length);
 void feuillet_close(FeuilletDocument *document);
 size_t feuillet_count(const FeuilletDocument *document);
+// Displayed size in PDF points after rotation. Invalid page or handle returns {0,0}.
+typedef struct { double width, height; } FeuilletSize;
+FeuilletSize feuillet_page_size(const FeuilletDocument *document, size_t page);
 // Zero-based page, top-left origin. Coordinates are fractions in [0,1].
 // The pixels remain valid until the snapshot is released, even after close.
 FeuilletSnapshot *feuillet_snapshot(const FeuilletDocument *document, size_t page,

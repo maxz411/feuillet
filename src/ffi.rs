@@ -35,6 +35,29 @@ extern "C" fn feuillet_count(doc: Option<&Document>) -> usize {
     doc.map_or(0, Document::page_count)
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct FeuilletSize {
+    width: f64,
+    height: f64,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn feuillet_page_size(doc: Option<&Document>, page: usize) -> FeuilletSize {
+    catch_unwind(AssertUnwindSafe(|| {
+        let doc = doc.filter(|doc| page < doc.page_count())?;
+        let size = doc.page_size(page);
+        (size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0)
+            .then_some(FeuilletSize {
+                width: size.width,
+                height: size.height,
+            })
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn feuillet_snapshot(
     doc: Option<&Document>,
