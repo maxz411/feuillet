@@ -216,3 +216,65 @@ fn compose(data: &Band, pixels: &mut [[u8; 4]], top: i32) {
         }
     }
 }
+
+/// A standalone, opaque RGBA8 image. Rows start at the top and have no padding.
+pub struct Snapshot {
+    pub width: u16,
+    pub height: u16,
+    pub pixels: Vec<u8>,
+}
+
+impl Document {
+    /// Render a region in displayed page points, without rasterizing the rest of
+    /// the page. The longest edge is `edge` pixels. Invalid regions return None.
+    pub fn snapshot(
+        &self,
+        index: usize,
+        region: vello::kurbo::Rect,
+        edge: u16,
+    ) -> Option<Snapshot> {
+        let page = self.pdf.pages().get(index)?;
+        let bounds = self.page_size(index).to_rect();
+        if !(1..=4096).contains(&edge)
+            || !region.is_finite()
+            || region.width() <= 0.
+            || region.height() <= 0.
+            || region.intersect(bounds) != region
+        {
+            return None;
+        }
+        let scale = f64::from(edge) / region.width().max(region.height());
+        if !scale.is_finite() {
+            return None;
+        }
+        let width = (region.width() * scale).round().max(1.) as u16;
+        let height = (region.height() * scale).round().max(1.) as u16;
+        let mut ctx = RenderContext::new(width, height);
+        let transform = Affine::scale(scale)
+            * Affine::translate(-region.origin().to_vec2())
+            * page.initial_transform(true).to_kurbo();
+        hayro::render_into(
+            page,
+            &hayro::RenderCache::new(),
+            &Default::default(),
+            &Default::default(),
+            &mut ctx,
+            transform,
+        );
+        ctx.flush();
+        let mut pixels = vec![0; usize::from(width) * usize::from(height) * 4];
+        ctx.render_with(
+            PixmapMut::new(width, height, bytemuck::cast_slice_mut(&mut pixels))?,
+            &mut Resources::new(),
+            RasterizerSettings {
+                target_init: TargetInit::Clear(Color::WHITE),
+                ..Default::default()
+            },
+        );
+        Some(Snapshot {
+            width,
+            height,
+            pixels,
+        })
+    }
+}

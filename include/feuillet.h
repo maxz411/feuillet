@@ -1,0 +1,17 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef struct FeuilletDocument FeuilletDocument;
+typedef struct FeuilletSnapshot FeuilletSnapshot;
+// Input is copied. Use each document serially. Release each returned handle once.
+FeuilletDocument *feuillet_open(const uint8_t *bytes, size_t length);
+void feuillet_close(FeuilletDocument *document);
+size_t feuillet_count(const FeuilletDocument *document);
+// Zero-based page, top-left origin. Coordinates are fractions in [0,1].
+// The pixels remain valid until the snapshot is released, even after close.
+FeuilletSnapshot *feuillet_snapshot(const FeuilletDocument *document, size_t page,
+    double left, double top, double right, double bottom, uint16_t longest_edge);
+uint16_t feuillet_width(const FeuilletSnapshot *image);
+uint16_t feuillet_height(const FeuilletSnapshot *image);
+const uint8_t *feuillet_rgba(const FeuilletSnapshot *image);
+void feuillet_release(FeuilletSnapshot *image);

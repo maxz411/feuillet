@@ -97,3 +97,9 @@ The frame benchmark takes a backend, a one-based starting page and pixels per po
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+## Native snapshots
+
+Use `document.snapshot(index, document.page_size(index).to_rect(), 2048)` for a full page or pass a rectangle in displayed page points for a detail. The longest edge must be 1–4096 pixels. The software renderer returns tightly packed, opaque RGBA8 on white.
+
+For C or Swift, build with `cargo build --release --lib` and link the dynamic library using [feuillet.h](include/feuillet.h). The C interface takes normalized page coordinates. Check open and snapshot results for null, keep document calls serial, and release each handle once. A snapshot owns its pixels independently of the document.
