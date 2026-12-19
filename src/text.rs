@@ -1,0 +1,195 @@
+//! Collect the text layer in drawing order, using the same transform as the scene.
+use crate::{Document, device::UNITS_PER_EM, document::interpret};
+use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::hayro_cmap::{BfString, WritingMode};
+use hayro_interpret::util::x_y_advances;
+use hayro_interpret::{
+    BlendMode, ClipPath, Device, DrawMode, DrawProps, Image, ImageDrawProps, SoftMask,
+};
+use vello::kurbo::{Affine, BezPath, Point, Rect, Vec2};
+
+/// One line in the PDF text layer, including invisible text such as OCR.
+#[derive(Debug)]
+pub struct TextLine {
+    pub text: String,
+    /// Approximate typographic bounds in displayed points from the top left.
+    pub bounds: Rect,
+}
+
+impl Document {
+    /// Lines in drawing order. Fonts without a Unicode mapping may yield no text.
+    pub fn text_lines(&self, page: usize) -> Vec<TextLine> {
+        let bounds = self.page_size(page).to_rect();
+        let mut device = TextDevice {
+            bounds,
+            ..Default::default()
+        };
+        interpret(&self.pdf.pages()[page], bounds, &mut device);
+        device.lines
+    }
+}
+
+#[derive(Default)]
+struct TextDevice {
+    bounds: Rect,
+    lines: Vec<TextLine>,
+    origin: Point,
+    direction: Vec2,
+    line_em: f64,
+    end: Point,
+    space: bool,
+    filled: Option<(Affine, usize, u32)>,
+}
+
+fn width(glyph: &Glyph<'_>) -> f64 {
+    match glyph {
+        Glyph::Outline(g) => g.advance_width(),
+        Glyph::Type3(g) => g.advance_width(),
+    }
+    .filter(|w| *w > 0.)
+    .map(f64::from)
+    .unwrap_or(UNITS_PER_EM * 0.5)
+}
+
+// A substitute outline can be stretched to the PDF width, which advance_width
+// already includes. Prefer the scale confirmed by the pen. Without a second
+// origin, trust the glyph transform so single-letter Tj runs retain Tz and Tm.
+fn horizontal_metrics(run: &GlyphRun<'_, '_>) -> (f64, f64) {
+    let glyphs = run.glyphs();
+    let (x, y) = x_y_advances(&glyphs[0].transform());
+    let scale = x.hypot();
+    if glyphs.len() < 2 || run.writing_mode() == WritingMode::Vertical || scale == 0. {
+        return (scale, 0.);
+    }
+    let axis = x.normalize();
+    let unit = y.hypot();
+    let mut uniform = true;
+    let mut extra = f64::INFINITY;
+    let mut scaled_extra = f64::INFINITY;
+    for pair in glyphs.windows(2) {
+        let delta = pair[1].transform().translation() - pair[0].transform().translation();
+        let step = delta.dot(axis);
+        let advance = width(&pair[0]);
+        let local = x_y_advances(&pair[0].transform()).0.hypot();
+        if (step - local * advance).abs() < unit * 5. {
+            return (local, 0.);
+        }
+        uniform &= (local - scale).abs() < unit * 0.001;
+        extra = extra.min(step - unit * advance);
+        scaled_extra = scaled_extra.min(step - scale * advance);
+    }
+    let (scale, spacing) = if uniform && scaled_extra.abs() < extra.abs() {
+        (scale, scaled_extra)
+    } else {
+        (unit, extra)
+    };
+    // The run contains positions, not the original Tc or TJ operators. Treat
+    // small regular gaps as tracking, but keep word-sized gaps in spaced math.
+    let tracking = if spacing < scale * UNITS_PER_EM * 0.25 {
+        spacing.max(0.)
+    } else {
+        0.
+    };
+    (scale, tracking)
+}
+
+impl<'a> Device<'a> for TextDevice {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
+        let Some(first) = run.glyphs().first() else {
+            return;
+        };
+        // Hayro delivers the fill and stroke of outlined text separately.
+        let key = (
+            props.transform * first.transform(),
+            run.glyphs().len(),
+            first.char_code(),
+        );
+        let filled = self.filled.take();
+        if matches!(mode, DrawMode::Stroke(_)) && filled == Some(key) {
+            return;
+        }
+        if matches!(mode, DrawMode::Fill(_)) {
+            self.filled = Some(key);
+        }
+
+        let (unit, tracking) = horizontal_metrics(run);
+        for glyph in run.glyphs() {
+            let Some(value) = glyph.as_unicode() else {
+                continue;
+            };
+            let mut buffer = [0; 4];
+            let text: &str = match &value {
+                BfString::Char(c) => c.encode_utf8(&mut buffer),
+                BfString::String(s) => s,
+            };
+            if text.trim().is_empty() {
+                self.space = true;
+                continue;
+            }
+            let transform = props.transform * glyph.transform();
+            let origin = transform * Point::ORIGIN;
+            let (x, y) = x_y_advances(&transform);
+            let local_x = x_y_advances(&glyph.transform()).0.hypot();
+            if local_x == 0. {
+                continue;
+            }
+            let advance = width(glyph) * unit / local_x;
+            let (along, across) = match run.writing_mode() {
+                WritingMode::Horizontal => (x * (advance + tracking / local_x), y * UNITS_PER_EM),
+                WritingMode::Vertical => (-y * UNITS_PER_EM, x * UNITS_PER_EM),
+            };
+            let em = across.hypot();
+            if !transform.is_finite() || !along.is_finite() || along.hypot() == 0. || em == 0. {
+                continue;
+            }
+            let direction = along.normalize();
+            let bounds = transform
+                .transform_rect_bbox(Rect::new(0., -200., advance, 800.))
+                .intersect(self.bounds);
+            if bounds.is_zero_area() {
+                continue;
+            }
+
+            // Text operators can change font or reposition within a single line.
+            // Keep neighbouring runs together, but split widely separated columns.
+            let gap = (origin - self.end).dot(direction);
+            if let Some(line) = self.lines.last_mut()
+                && self.direction.dot(direction) > 0.99
+                && (origin - self.origin).cross(direction).abs() < em.max(self.line_em) * 0.5
+                && (-em..em * 4.).contains(&gap)
+            {
+                if self.space || gap > em * 0.16 {
+                    line.text.push(' ');
+                }
+                line.text.push_str(text);
+                line.bounds = line.bounds.union(bounds);
+                self.line_em = self.line_em.max(em);
+            } else {
+                self.lines.push(TextLine {
+                    text: text.into(),
+                    bounds,
+                });
+                self.line_em = em;
+                self.origin = origin;
+                self.direction = direction;
+            }
+            self.space = false;
+            self.end = origin + along;
+        }
+    }
+
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn pop_clip(&mut self) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
+    fn pop_transparency_group(&mut self) {}
+}

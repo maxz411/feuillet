@@ -19,3 +19,11 @@ uint16_t feuillet_width(const FeuilletSnapshot *image);
 uint16_t feuillet_height(const FeuilletSnapshot *image);
 const uint8_t *feuillet_rgba(const FeuilletSnapshot *image);
 void feuillet_release(FeuilletSnapshot *image);
+// Text layer in drawing order, including invisible OCR. Synchronous, zero-based
+// page and normalized bounds as above. Copy bytes before returning from visit.
+// Do not close or reenter the document in visit. Returns the number of lines,
+// zero if unavailable. The UTF-8 text is not NUL-terminated.
+typedef void (*FeuilletLineVisitor)(void *context, const uint8_t *utf8, size_t length,
+    double left, double top, double right, double bottom);
+size_t feuillet_text_lines(const FeuilletDocument *document, size_t page,
+    void *context, FeuilletLineVisitor visit);
