@@ -107,3 +107,40 @@ unsafe extern "C" fn feuillet_release(image: *mut Snapshot) {
         drop(unsafe { Box::from_raw(image) });
     }
 }
+
+// The callback borrows each UTF-8 slice only until it returns.
+type LineVisitor = extern "C" fn(*mut std::ffi::c_void, *const u8, usize, f64, f64, f64, f64);
+
+#[unsafe(no_mangle)]
+extern "C" fn feuillet_text_lines(
+    doc: Option<&Document>,
+    page: usize,
+    context: *mut std::ffi::c_void,
+    visit: Option<LineVisitor>,
+) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        let visit = visit?;
+        let doc = doc.filter(|doc| page < doc.page_count())?;
+        let size = doc.page_size(page);
+        if !size.is_finite() || size.width <= 0. || size.height <= 0. {
+            return None;
+        }
+        let lines = doc.text_lines(page);
+        for line in &lines {
+            let b = line.bounds;
+            visit(
+                context,
+                line.text.as_ptr(),
+                line.text.len(),
+                b.x0 / size.width,
+                b.y0 / size.height,
+                b.x1 / size.width,
+                b.y1 / size.height,
+            );
+        }
+        Some(lines.len())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}

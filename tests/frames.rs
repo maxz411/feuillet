@@ -335,3 +335,23 @@ fn snapshot_uses_page_local_coordinates() {
     assert!(doc.snapshot(2, area, 100).is_none());
     assert!(doc.snapshot(1, Rect::ZERO, 100).is_none());
 }
+
+#[test]
+fn text_layer_tracks_painted_and_invisible_runs() {
+    let doc = from_content(
+        "BT /F 20 Tf 40 700 Td [(A) -280 (line)] TJ 2 Tr 0 -30 Td (Outlined) Tj 3 Tr 0 1 -1 0 300 240 Tm (Scan) Tj ET",
+    );
+    let lines = doc.text_lines(0);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        ["A line", "Outlined", "Scan"]
+    );
+    assert!(lines[0].bounds.contains((41., 110.)));
+    assert!(lines[1].bounds.contains((42., 139.)));
+    assert!(lines[2].bounds.contains((292., 568.)));
+    assert!(lines[2].bounds.height() > lines[2].bounds.width());
+    assert!(doc.text_lines(1).is_empty());
+}

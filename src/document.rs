@@ -1,6 +1,6 @@
-use hayro_interpret::hayro_syntax::{LoadPdfError, Pdf};
+use hayro_interpret::hayro_syntax::{LoadPdfError, Pdf, page::Page};
 use hayro_interpret::util::TransformExt;
-use hayro_interpret::{Context, InterpreterCache, InterpreterSettings, interpret_page};
+use hayro_interpret::{Context, Device, InterpreterCache, InterpreterSettings, interpret_page};
 use vello::Scene;
 use vello::kurbo::{Rect, Size};
 
@@ -39,22 +39,22 @@ impl Document {
     /// what has to be rasterized (images, mesh shadings) is sharp up to the next power of two.
     /// For the fitted text to stay sharp, show the scene at `scale` and a whole pixel offset.
     pub fn page_scene(&mut self, page: usize, scale: f64) -> Scene {
-        let page = &self.pdf.pages()[page];
-        let (width, height) = page.render_dimensions();
-        let bounds = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        let interpreter_cache = InterpreterCache::new();
-        let mut context = Context::new(
-            page.initial_transform(true).to_kurbo(),
-            bounds,
-            &interpreter_cache,
-            page.xref(),
-            InterpreterSettings::default(),
-        );
-
+        let bounds = self.page_size(page).to_rect();
         let mut scene = Scene::new();
         self.cache.prepare(scale);
         let mut device = SceneDevice::new(&mut scene, &mut self.cache, scale, bounds);
-        interpret_page(page, &mut context, &mut device);
+        interpret(&self.pdf.pages()[page], bounds, &mut device);
         scene
     }
+}
+
+pub(crate) fn interpret<'a>(page: &Page<'a>, bounds: Rect, device: &mut impl Device<'a>) {
+    let mut context = Context::new(
+        page.initial_transform(true).to_kurbo(),
+        bounds,
+        &InterpreterCache::new(),
+        page.xref(),
+        InterpreterSettings::default(),
+    );
+    interpret_page(page, &mut context, device);
 }

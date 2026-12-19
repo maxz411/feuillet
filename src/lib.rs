@@ -25,6 +25,7 @@ mod document;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod gpu;
+mod text;
 mod viewer;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -34,6 +35,7 @@ mod web_cpu;
 pub use cpu::{Cpu, CpuViewer, Snapshot};
 pub use document::Document;
 pub use hayro_interpret::hayro_syntax::LoadPdfError;
+pub use text::TextLine;
 pub use vello;
 pub use vello::{kurbo, wgpu};
 pub use viewer::{Gpu, MAX_ZOOM, MIN_ZOOM, Viewer, Viewport};
