@@ -23,6 +23,10 @@ fn from_content(page: &str) -> Document {
 }
 
 fn pdf(page: &str, next: &str) -> Document {
+    with_font(page, next, "/BaseFont /Helvetica")
+}
+
+fn with_font(page: &str, next: &str, font: &str) -> Document {
     let mut pdf = "%PDF-1.7\n".to_string();
     let form = "/M gs 0 0 1 rg 0 0 128 128 re f";
     let objects=[
@@ -31,7 +35,7 @@ fn pdf(page: &str, next: &str) -> Document {
         "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 405 812] /Contents 8 0 R >>".into(),
         format!("<< /Length {} >>\nstream\n{page}\nendstream",page.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Type /Font /Subtype /Type1 {font} >>"),
         format!("<< /Type /XObject /Subtype /Form /BBox [0 0 50.5 128] /Resources << /ExtGState << /M << /BM /Multiply >> >> >> /Length {} >>\nstream\n{form}\nendstream",form.len()),
         format!("<< /Length {} >>\nstream\n{next}\nendstream",next.len()),
     ];
@@ -354,4 +358,31 @@ fn text_layer_tracks_painted_and_invisible_runs() {
     assert!(lines[2].bounds.contains((292., 568.)));
     assert!(lines[2].bounds.height() > lines[2].bounds.width());
     assert!(doc.text_lines(1).is_empty());
+}
+
+#[test]
+fn text_spacing_and_raised_glyphs() {
+    let doc = from_content(
+        "BT /F 10 Tf 2 Tc 40 700 Td (Heading with spaces) Tj 0 Tc 0 -30 Td (The word) Tj /F 6 Tf 3.3 Ts (1) Tj /F 10 Tf 0 Ts ( continues.) Tj 0 -30 Td 140 Tz (Wide text) Tj ET",
+    );
+    let lines = doc.text_lines(0);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Heading with spaces", "The word1 continues.", "Wide text"]
+    );
+    let substituted = with_font(
+        "BT /F 10 Tf 40 700 Td [(AAA) -230 (AAA)] TJ ET",
+        "",
+        "/BaseFont /Substitute /FirstChar 65 /LastChar 65 /Widths [900] /Encoding /WinAnsiEncoding",
+    );
+    let lines = substituted.text_lines(0);
+    assert_eq!(lines[0].text, "AAA AAA");
+    assert!(
+        (lines[0].bounds.width() - 56.3).abs() < 0.1,
+        "{:?}",
+        lines[0]
+    );
 }

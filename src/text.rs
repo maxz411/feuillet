@@ -35,9 +35,51 @@ struct TextDevice {
     lines: Vec<TextLine>,
     origin: Point,
     direction: Vec2,
+    line_em: f64,
     end: Point,
     space: bool,
     filled: Option<(Affine, usize, u32)>,
+}
+
+fn width(glyph: &Glyph<'_>) -> f64 {
+    match glyph {
+        Glyph::Outline(g) => g.advance_width(),
+        Glyph::Type3(g) => g.advance_width(),
+    }
+    .filter(|w| *w > 0.)
+    .map(f64::from)
+    .unwrap_or(UNITS_PER_EM * 0.5)
+}
+
+// Hayro stretches a substitute glyph's outline to match the PDF advance. The
+// advance already includes that correction. Use the font size unless the pen
+// positions confirm a horizontal scale applied to the text itself. Repeated
+// extra advance inside a run is tracking (Tc), not a space between each letter.
+fn horizontal_metrics(run: &GlyphRun<'_, '_>) -> (f64, f64) {
+    let glyphs = run.glyphs();
+    let (x, y) = x_y_advances(&glyphs[0].transform());
+    if run.writing_mode() == WritingMode::Vertical || x.hypot() == 0. {
+        return (x.hypot(), 0.);
+    }
+    let axis = x.normalize();
+    let unit = y.hypot();
+    let mut smallest = f64::INFINITY;
+    for pair in glyphs.windows(2) {
+        let delta = pair[1].transform().translation() - pair[0].transform().translation();
+        let step = delta.dot(axis);
+        let advance = width(&pair[0]);
+        let scale = x_y_advances(&pair[0].transform()).0.hypot();
+        if (step - scale * advance).abs() < unit * 5. {
+            return (scale, 0.);
+        }
+        smallest = smallest.min(step - unit * advance);
+    }
+    let tracking = if glyphs.len() >= 3 && smallest.is_finite() {
+        smallest.max(0.)
+    } else {
+        0.
+    };
+    (unit, tracking)
 }
 
 impl<'a> Device<'a> for TextDevice {
@@ -59,6 +101,7 @@ impl<'a> Device<'a> for TextDevice {
             self.filled = Some(key);
         }
 
+        let (unit, tracking) = horizontal_metrics(run);
         for glyph in run.glyphs() {
             let Some(value) = glyph.as_unicode() else {
                 continue;
@@ -75,19 +118,17 @@ impl<'a> Device<'a> for TextDevice {
             let transform = props.transform * glyph.transform();
             let origin = transform * Point::ORIGIN;
             let (x, y) = x_y_advances(&transform);
-            let advance = match &**glyph {
-                Glyph::Outline(g) => g.advance_width(),
-                Glyph::Type3(g) => g.advance_width(),
+            let local_x = x_y_advances(&glyph.transform()).0.hypot();
+            if local_x == 0. {
+                continue;
             }
-            .filter(|w| *w > 0.)
-            .map(f64::from)
-            .unwrap_or(UNITS_PER_EM * 0.5);
+            let advance = width(glyph) * unit / local_x;
             let (along, across) = match run.writing_mode() {
-                WritingMode::Horizontal => (x * advance, y * UNITS_PER_EM),
+                WritingMode::Horizontal => (x * (advance + tracking / local_x), y * UNITS_PER_EM),
                 WritingMode::Vertical => (-y * UNITS_PER_EM, x * UNITS_PER_EM),
             };
             let em = across.hypot();
-            if !transform.is_finite() || along.hypot() == 0. || em == 0. {
+            if !transform.is_finite() || !along.is_finite() || along.hypot() == 0. || em == 0. {
                 continue;
             }
             let direction = along.normalize();
@@ -103,7 +144,7 @@ impl<'a> Device<'a> for TextDevice {
             let gap = (origin - self.end).dot(direction);
             if let Some(line) = self.lines.last_mut()
                 && self.direction.dot(direction) > 0.99
-                && (origin - self.origin).cross(direction).abs() < em * 0.5
+                && (origin - self.origin).cross(direction).abs() < em.max(self.line_em) * 0.5
                 && (-em..em * 4.).contains(&gap)
             {
                 if self.space || gap > em * 0.16 {
@@ -111,11 +152,13 @@ impl<'a> Device<'a> for TextDevice {
                 }
                 line.text.push_str(text);
                 line.bounds = line.bounds.union(bounds);
+                self.line_em = self.line_em.max(em);
             } else {
                 self.lines.push(TextLine {
                     text: text.into(),
                     bounds,
                 });
+                self.line_em = em;
                 self.origin = origin;
                 self.direction = direction;
             }
