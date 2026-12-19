@@ -92,7 +92,7 @@ The frame benchmark takes a backend, a one-based starting page and pixels per po
 - The entire PDF stays in memory. The layout is one centered column with fixed gaps. Zoom ranges from 0.05 to 64 pixels per point.
 - Raster images have finite source detail. The full GPU renderer bounds decoded images and rasterized shadings to 4096 pixels per side. A tiling pattern requiring more than 20,000 copies is omitted.
 - Some PDF transparency features, including knockout groups and transfer functions on soft masks, have limited support. With mixed blend modes inside a nonrectangular clip, the GPU can lose the backdrop near the edge of the clip. The CPU and GPU compositors can differ in edge rounding and complex effects.
-- Page indices passed directly to `Document::page_size`, `Document::page_scene` and `Document::text_lines` must be in range.
+- Page indices passed directly to `Document::page_size`, `Document::page_scene`, `Document::text_lines` and `Document::text_layer` must be in range.
 
 ## License
 
@@ -106,6 +106,6 @@ For C or Swift, build with `cargo build --release --lib` and link the dynamic li
 
 ## Page text
 
-`document.text_lines(index)` returns the PDF’s Unicode text layer in drawing order, including invisible OCR text. Each line has approximate typographic bounds in displayed page points. For C and Swift, `feuillet_text_lines` visits those lines synchronously with top-left, normalized bounds matching `feuillet_snapshot`. Copy each length-delimited UTF-8 string inside the callback.
+`document.text_layer(index)` returns the PDF’s Unicode text layer in drawing order, including invisible OCR text. Each line has approximate typographic bounds in displayed page points. The same pass estimates the fraction covered by images without decoding pixels. It adds image bounding boxes clipped to the page, capped at one, so overlaps, clipping paths and transparency can inflate the estimate. For C and Swift, `feuillet_text_layer` returns the line count and image fraction and visits the lines synchronously with top-left, normalized bounds matching `feuillet_snapshot`. Copy each length-delimited UTF-8 string inside the callback. For lines alone use `document.text_lines(index)` or `feuillet_text_lines`.
 
 Line grouping and word spacing use positions on the baseline. Text can differ from the visible page. Scans without an OCR layer and fonts without Unicode mappings may yield no text. Hosts can fall back to OCR on the rendered page.

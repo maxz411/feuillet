@@ -118,6 +118,23 @@ extern "C" fn feuillet_text_lines(
     context: *mut std::ffi::c_void,
     visit: Option<LineVisitor>,
 ) -> usize {
+    feuillet_text_layer(doc, page, context, visit).lines
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FeuilletTextLayer {
+    lines: usize,
+    image_fraction: f64,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn feuillet_text_layer(
+    doc: Option<&Document>,
+    page: usize,
+    context: *mut std::ffi::c_void,
+    visit: Option<LineVisitor>,
+) -> FeuilletTextLayer {
     catch_unwind(AssertUnwindSafe(|| {
         let visit = visit?;
         let doc = doc.filter(|doc| page < doc.page_count())?;
@@ -125,8 +142,8 @@ extern "C" fn feuillet_text_lines(
         if !size.is_finite() || size.width <= 0. || size.height <= 0. {
             return None;
         }
-        let lines = doc.text_lines(page);
-        for line in &lines {
+        let layer = doc.text_layer(page);
+        for line in &layer.lines {
             let b = line.bounds;
             visit(
                 context,
@@ -138,7 +155,10 @@ extern "C" fn feuillet_text_lines(
                 b.y1 / size.height,
             );
         }
-        Some(lines.len())
+        Some(FeuilletTextLayer {
+            lines: layer.lines.len(),
+            image_fraction: layer.image_fraction,
+        })
     }))
     .ok()
     .flatten()
