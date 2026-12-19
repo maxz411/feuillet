@@ -161,7 +161,8 @@ impl<'a> Device<'a> for TextDevice {
             let value = glyph.as_unicode();
             self.previous.push((transform, value.clone()));
             let Some(value) = value else {
-                self.break_line();
+                // Missing Unicode does not imply a change of baseline.
+                self.space = true;
                 continue;
             };
             let mut buffer = [0; 4];

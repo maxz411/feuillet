@@ -453,3 +453,17 @@ fn clipped_runs_do_not_connect_unrelated_spans() {
         ["Left", "Right"]
     );
 }
+
+#[test]
+fn unmapped_glyph_does_not_split_a_line() {
+    let doc = with_font(
+        r"BT /F 16 Tf 40 700 Td (left\201right) Tj ET",
+        "",
+        "/BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [129 /unknownSymbol] >>",
+    );
+    let lines = doc.text_lines(0);
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["left right"]
+    );
+}
