@@ -1,5 +1,5 @@
 // Workers have no HTMLCanvasElement or CanvasRenderingContext2D globals.
-import { CpuViewer, Viewer } from "./pkg/feuillet.js";
+import { CpuViewer, Viewer } from "./pkg/libfeuillet.js";
 
 declare const pdf: Uint8Array;
 void Viewer.create(new OffscreenCanvas(800, 600), pdf);

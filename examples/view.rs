@@ -231,7 +231,7 @@ impl Gpu {
             None => "",
         };
         self.window.set_title(&format!(
-            "feuillet: page {} of {}{hint}",
+            "libfeuillet: page {} of {}{hint}",
             self.viewer.page() + 1,
             self.viewer.page_count()
         ));
@@ -314,7 +314,7 @@ impl ApplicationHandler for App {
         let Some(document) = self.document.take() else {
             return;
         };
-        let attributes = Window::default_attributes().with_title("feuillet");
+        let attributes = Window::default_attributes().with_title("libfeuillet");
         let gpu = event_loop
             .create_window(attributes)
             .map_err(Into::into)

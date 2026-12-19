@@ -1,4 +1,4 @@
-# Feuillet for JavaScript
+# libfeuillet for JavaScript
 
 The same ES module exports a WebGPU canvas viewer and a CPU renderer. It includes TypeScript declarations and works in a window or a worker. Build it from the repository root with Node 24 and Rust installed.
 
@@ -8,14 +8,14 @@ cargo install wasm-bindgen-cli --locked --version 0.2.130
 node web/build.mjs
 ```
 
-Copy `web/pkg/` into your app. Keep `feuillet.js` and `feuillet_bg.wasm` together and serve the latter as `application/wasm`. The module uses WebAssembly SIMD. WebGPU requires a secure context such as HTTPS or localhost.
+Copy `web/pkg/` into your app. Keep `libfeuillet.js` and `libfeuillet_bg.wasm` together and serve the latter as `application/wasm`. The module uses WebAssembly SIMD. WebGPU requires a secure context such as HTTPS or localhost.
 
 ## WebGPU
 
 Give the canvas a CSS size independent of its backing dimensions. The example uses a canvas that is 800 by 600 CSS pixels.
 
 ```js
-import init, { Viewer } from "./pkg/feuillet.js";
+import init, { Viewer } from "./pkg/libfeuillet.js";
 
 await init();
 const canvas = document.querySelector("canvas");
@@ -59,14 +59,14 @@ function dispose() {
 
 Call `resize(width, height)` and schedule a frame when the display scale or layout changes. Use physical pixels throughout. `resize` updates both the WebGPU surface and the canvas backing dimensions. Avoid stretching a previous frame with CSS.
 
-`Viewer.create` accepts an `HTMLCanvasElement` or an `OffscreenCanvas`. For large documents, transfer an unused canvas to a worker with `transferControlToOffscreen()` and initialize Feuillet there. PDF interpretation and command encoding run on the calling thread. `render()` returns `true` when the frame has been submitted to WebGPU and `false` for a temporary surface failure. It throws on a lost surface. Recreate the viewer if the device is lost.
+`Viewer.create` accepts an `HTMLCanvasElement` or an `OffscreenCanvas`. For large documents, transfer an unused canvas to a worker with `transferControlToOffscreen()` and initialize libfeuillet there. PDF interpretation and command encoding run on the calling thread. `render()` returns `true` when the frame has been submitted to WebGPU and `false` for a temporary surface failure. It throws on a lost surface. Recreate the viewer if the device is lost.
 
 ## CPU
 
 Use `renderTo(context)` to draw directly to an HTML canvas or OffscreenCanvas without WebGPU. The host sets the canvas backing dimensions and passes the same size to the viewer. This path skips the intermediate copy of the entire frame into a JavaScript array.
 
 ```js
-import init, { CpuViewer } from "./pkg/feuillet.js";
+import init, { CpuViewer } from "./pkg/libfeuillet.js";
 
 await init();
 const viewer = new CpuViewer(pdf);

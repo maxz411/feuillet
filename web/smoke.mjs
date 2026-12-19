@@ -48,12 +48,12 @@ try {
   await page.route("**/*", async (route) => {
     const path = new URL(route.request().url()).pathname.slice(1);
     if (!path) return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
-    if (path !== "feuillet.js" && path !== "feuillet_bg.wasm") return route.abort();
+    if (path !== "libfeuillet.js" && path !== "libfeuillet_bg.wasm") return route.abort();
     await route.fulfill({ path: join(import.meta.dirname, "pkg", path) });
   });
-  await page.goto("https://feuillet.test/");
+  await page.goto("https://libfeuillet.test/");
   await page.evaluate(async ([pdf, fractional]) => {
-    const { default: init, Viewer, CpuViewer } = await import("/feuillet.js");
+    const { default: init, Viewer, CpuViewer } = await import("/libfeuillet.js");
     await init();
     const bytes = new TextEncoder().encode(pdf);
     const check = (ok, message) => {
