@@ -428,3 +428,42 @@ fn detect_images_on_pages_with_text() {
     assert!((layer.image_fraction - 0.5).abs() < 1e-6);
     assert_eq!(doc.text_layer(1).image_fraction, 0.);
 }
+
+#[test]
+fn duplicate_printing_keeps_one_copy_of_the_text() {
+    let doc = from_content(
+        "BT /F 20 Tf 40 700 Td (Book) Tj 0.35 0 Td (Book) Tj ( is open) Tj 0 -40 Td (A) Tj 0.35 0 Td (A) Tj (A) Tj ET",
+    );
+    let lines = doc.text_lines(0);
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["Book is open", "AA"]
+    );
+    assert_eq!(lines[0].glyphs.len(), 10);
+}
+
+#[test]
+fn clipped_runs_do_not_connect_unrelated_spans() {
+    let doc = from_content(
+        "BT /F 20 Tf 40 700 Td (Left) Tj 1 0 0 1 900 700 Tm (Clipped) Tj 1 0 0 1 74 700 Tm (Right) Tj ET",
+    );
+    let lines = doc.text_lines(0);
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["Left", "Right"]
+    );
+}
+
+#[test]
+fn unmapped_glyph_does_not_split_a_line() {
+    let doc = with_font(
+        r"BT /F 16 Tf 40 700 Td (left\201right) Tj ET",
+        "",
+        "/BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [129 /unknownSymbol] >>",
+    );
+    let lines = doc.text_lines(0);
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["left right"]
+    );
+}

@@ -67,7 +67,7 @@ struct TextDevice {
     line_em: f64,
     end: Point,
     space: bool,
-    filled: Option<(Affine, usize, u32)>,
+    previous: Vec<(Affine, Option<BfString>)>,
 }
 
 fn width(glyph: &Glyph<'_>) -> f64 {
@@ -122,28 +122,47 @@ fn horizontal_metrics(run: &GlyphRun<'_, '_>) -> (f64, f64) {
     (scale, tracking)
 }
 
-impl<'a> Device<'a> for TextDevice {
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
-        let Some(first) = run.glyphs().first() else {
-            return;
-        };
-        // Hayro delivers the fill and stroke of outlined text separately.
-        let key = (
-            props.transform * first.transform(),
-            run.glyphs().len(),
-            first.char_code(),
-        );
-        let filled = self.filled.take();
-        if matches!(mode, DrawMode::Stroke(_)) && filled == Some(key) {
-            return;
-        }
-        if matches!(mode, DrawMode::Fill(_)) {
-            self.filled = Some(key);
-        }
+impl TextDevice {
+    fn break_line(&mut self) {
+        self.direction = Vec2::ZERO;
+        self.space = false;
+    }
+}
 
+// Match the whole run, including its Unicode mappings. PDFs may overprint a
+// word slightly offset to embolden it, or paint its fill and stroke separately.
+fn overprints(a: Affine, b: Affine) -> bool {
+    let (x, y) = x_y_advances(&a);
+    a.as_coeffs()[..4] == b.as_coeffs()[..4]
+        && (a.translation() - b.translation()).hypot()
+            <= x.hypot().min(y.hypot()) * UNITS_PER_EM * 0.03
+}
+
+impl<'a> Device<'a> for TextDevice {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+        let glyphs = run.glyphs();
+        if glyphs.is_empty()
+            || (self.previous.len() == glyphs.len()
+                && self
+                    .previous
+                    .iter()
+                    .zip(glyphs)
+                    .all(|((matrix, text), glyph)| {
+                        overprints(*matrix, props.transform * glyph.transform())
+                            && *text == glyph.as_unicode()
+                    }))
+        {
+            return;
+        }
+        self.previous.clear();
         let (unit, tracking) = horizontal_metrics(run);
-        for glyph in run.glyphs() {
-            let Some(value) = glyph.as_unicode() else {
+        for glyph in glyphs {
+            let transform = props.transform * glyph.transform();
+            let value = glyph.as_unicode();
+            self.previous.push((transform, value.clone()));
+            let Some(value) = value else {
+                // Missing Unicode does not imply a change of baseline.
+                self.space = true;
                 continue;
             };
             let mut buffer = [0; 4];
@@ -155,11 +174,11 @@ impl<'a> Device<'a> for TextDevice {
                 self.space = true;
                 continue;
             }
-            let transform = props.transform * glyph.transform();
             let origin = transform * Point::ORIGIN;
             let (x, y) = x_y_advances(&transform);
             let local_x = x_y_advances(&glyph.transform()).0.hypot();
             if local_x == 0. {
+                self.break_line();
                 continue;
             }
             let advance = width(glyph) * unit / local_x;
@@ -169,6 +188,7 @@ impl<'a> Device<'a> for TextDevice {
             };
             let em = across.hypot();
             if !transform.is_finite() || !along.is_finite() || along.hypot() == 0. || em == 0. {
+                self.break_line();
                 continue;
             }
             let direction = along.normalize();
@@ -176,6 +196,7 @@ impl<'a> Device<'a> for TextDevice {
                 .transform_rect_bbox(Rect::new(0., -200., advance, 800.))
                 .intersect(self.bounds);
             if bounds.is_zero_area() {
+                self.break_line();
                 continue;
             }
 
