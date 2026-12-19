@@ -69,6 +69,26 @@ unsafe extern "C" fn feuillet_close(doc: *mut Document) {
     }
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct FeuilletSource {
+    bytes: *const u8,
+    length: usize,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn feuillet_source(doc: Option<&Document>) -> FeuilletSource {
+    let Some(doc) = doc else {
+        return FeuilletSource::default();
+    };
+    // The PDF owns this immutable allocation for the document's lifetime.
+    let source = doc.pdf.data().as_ref();
+    FeuilletSource {
+        bytes: source.as_ptr(),
+        length: source.len(),
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn feuillet_count(doc: Option<&Document>) -> usize {
     doc.map_or(0, Document::page_count)

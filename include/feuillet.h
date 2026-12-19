@@ -14,6 +14,10 @@ typedef struct { FeuilletDocument *document; bool password_required; } FeuilletO
 FeuilletOpenResult feuillet_open_with_password(const uint8_t *bytes, size_t length,
     const uint8_t *password, size_t password_length);
 void feuillet_close(FeuilletDocument *document);
+// Original input bytes, still encrypted for a protected PDF. Borrowed and
+// read-only until feuillet_close. Do not modify or free this buffer.
+typedef struct { const uint8_t *bytes; size_t length; } FeuilletSource;
+FeuilletSource feuillet_source(const FeuilletDocument *document);
 size_t feuillet_count(const FeuilletDocument *document);
 // Displayed size in PDF points after rotation. Invalid page or handle returns {0,0}.
 typedef struct { double width, height; } FeuilletSize;
