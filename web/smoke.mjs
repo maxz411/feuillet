@@ -1,5 +1,6 @@
 // Exercise the shipped module in a secure browser context. All requests stay local.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
@@ -52,7 +53,7 @@ try {
     await route.fulfill({ path: join(import.meta.dirname, "pkg", path) });
   });
   await page.goto("https://libfeuillet.test/");
-  await page.evaluate(async ([pdf, fractional]) => {
+  await page.evaluate(async ([pdf, fractional, protectedPDF]) => {
     const { default: init, Viewer, CpuViewer } = await import("/libfeuillet.js");
     await init();
     const bytes = new TextEncoder().encode(pdf);
@@ -153,8 +154,16 @@ try {
       let failed = false;
       try { view.open(new Uint8Array()); } catch { failed = true; }
       check(failed && view.pageCount === 2, "invalid PDF must leave current document intact");
+      failed = false;
+      try { view.open(new Uint8Array(protectedPDF), "wrong"); } catch { failed = true; }
+      check(failed && view.pageCount === 2, "wrong password changed the document");
+      view.open(new Uint8Array(protectedPDF), "reader");
+      check(view.pageCount === 1, "open with password");
       view.free();
     }
+    const unlocked = new CpuViewer(new Uint8Array(protectedPDF), "reader");
+    check(unlocked.pageCount === 1, "create with password");
+    unlocked.free();
     const view = new CpuViewer(new TextEncoder().encode(fractional));
     view.resize(150, 200);
     view.scrollBy(0, 100);
@@ -166,7 +175,7 @@ try {
     const cold = view.render();
     check(cold.every((v, i) => reused[i] === v), "fractional margin on next page");
     view.free();
-  }, [pdf(), pdf("100.5 300")]);
+  }, [pdf(), pdf("100.5 300"), [...readFileSync(join(import.meta.dirname, "../tests/locked.pdf"))]]);
   assert.deepEqual(errors, []);
   console.log("CPU, WebGPU canvas and OffscreenCanvas passed");
 } finally {

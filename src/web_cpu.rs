@@ -1,6 +1,6 @@
 use crate::{
-    Document,
     kurbo::{Point, Vec2},
+    web::document,
 };
 use wasm_bindgen::{Clamped, prelude::*};
 use web_sys::js_sys::Uint8ClampedArray;
@@ -21,11 +21,11 @@ pub struct CpuViewer(crate::CpuViewer);
 #[wasm_bindgen]
 impl CpuViewer {
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: Vec<u8>) -> Result<Self, JsError> {
-        Ok(Self(crate::CpuViewer::new(Document::new(bytes)?)))
+    pub fn new(bytes: Vec<u8>, password: Option<String>) -> Result<Self, JsError> {
+        Ok(Self(crate::CpuViewer::new(document(bytes, password)?)))
     }
-    pub fn open(&mut self, bytes: Vec<u8>) -> Result<(), JsError> {
-        self.0.open(Document::new(bytes)?);
+    pub fn open(&mut self, bytes: Vec<u8>, password: Option<String>) -> Result<(), JsError> {
+        self.0.open(document(bytes, password)?);
         Ok(())
     }
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsError> {

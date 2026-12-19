@@ -10,6 +10,8 @@ node web/build.mjs
 
 Copy `web/pkg/` into your app. Keep `libfeuillet.js` and `libfeuillet_bg.wasm` together and serve the latter as `application/wasm`. The module uses WebAssembly SIMD. WebGPU requires a secure context such as HTTPS or localhost.
 
+For a protected PDF, pass its password as the last argument to `Viewer.create(canvas, bytes, password)`, `new CpuViewer(bytes, password)` or `viewer.open(bytes, password)`. A missing or incorrect password throws an error and leaves any open file in place.
+
 ## WebGPU
 
 Give the canvas a CSS size independent of its backing dimensions. The example uses a canvas that is 800 by 600 CSS pixels.

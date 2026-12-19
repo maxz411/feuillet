@@ -6,6 +6,29 @@ use feuillet::{
     wgpu,
 };
 
+#[test]
+fn password_protected_document() {
+    let bytes = include_bytes!("locked.pdf");
+    for result in [
+        Document::new(bytes.to_vec()),
+        Document::new_with_password(bytes.to_vec(), "wrong"),
+    ] {
+        assert!(matches!(
+            result,
+            Err(feuillet::LoadPdfError::Decryption(
+                feuillet::DecryptionError::PasswordProtected
+            ))
+        ));
+    }
+    let document = Document::new_with_password(bytes.to_vec(), "reader").unwrap();
+    assert_eq!(document.page_count(), 1);
+    assert_eq!(document.text_lines(0)[0].text, "Unlocked");
+    let image = document
+        .snapshot(0, document.page_size(0).to_rect(), 100)
+        .unwrap();
+    assert_eq!(&image.pixels[..4], &[255, 0, 0, 255]);
+}
+
 fn document() -> Document {
     let mut page = String::from("0.22 0.4 0.6 rg 12 13 590 780 re f 1 g ");
     for i in 0..54 {
