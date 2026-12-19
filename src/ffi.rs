@@ -1,6 +1,6 @@
 //! C entry points for native hosts. Handles and buffers must satisfy include/feuillet.h.
 use crate::{
-    Document, Snapshot, TextLine,
+    DecryptionError, Document, LoadPdfError, Snapshot, TextLine,
     kurbo::{Rect, Size},
 };
 use std::{
@@ -10,20 +10,56 @@ use std::{
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn feuillet_open(bytes: *const u8, length: usize) -> *mut Document {
-    if bytes.is_null() || length > isize::MAX as usize {
-        return null_mut();
-    }
+    // SAFETY: the same input buffer contract applies to both entry points.
+    unsafe { feuillet_open_with_password(bytes, length, std::ptr::null(), 0) }.document
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FeuilletOpenResult {
+    document: *mut Document,
+    password_required: bool,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn feuillet_open_with_password(
+    bytes: *const u8,
+    length: usize,
+    password: *const u8,
+    password_length: usize,
+) -> FeuilletOpenResult {
     catch_unwind(|| {
-        // SAFETY: the caller supplies a readable buffer for this call.
+        if bytes.is_null() || length > isize::MAX as usize {
+            return FeuilletOpenResult::default();
+        }
+        let password = if password_length == 0 {
+            ""
+        } else {
+            if password.is_null() || password_length > isize::MAX as usize {
+                return FeuilletOpenResult::default();
+            }
+            // SAFETY: the caller supplies readable buffers for the duration of this call.
+            let raw = unsafe { std::slice::from_raw_parts(password, password_length) };
+            let Ok(password) = std::str::from_utf8(raw) else {
+                return FeuilletOpenResult::default();
+            };
+            password
+        };
+        // SAFETY: as above, for the PDF data.
         let data = unsafe { std::slice::from_raw_parts(bytes, length) };
-        Document::new(data.to_vec())
-            .ok()
-            .map(Box::new)
-            .map(Box::into_raw)
+        match Document::new_with_password(data.to_vec(), password) {
+            Ok(doc) => FeuilletOpenResult {
+                document: Box::into_raw(Box::new(doc)),
+                password_required: false,
+            },
+            Err(err) => FeuilletOpenResult {
+                document: null_mut(),
+                password_required: err
+                    == LoadPdfError::Decryption(DecryptionError::PasswordProtected),
+            },
+        }
     })
-    .ok()
-    .flatten()
-    .unwrap_or(null_mut())
+    .unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]

@@ -4,7 +4,16 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 
 use crate::kurbo::{Point, Vec2};
-use crate::{Document, wgpu};
+use crate::{Document, LoadPdfError, wgpu};
+
+pub(crate) fn document(bytes: Vec<u8>, password: Option<String>) -> Result<Document, JsError> {
+    Document::new_with_password(bytes, password.as_deref().unwrap_or_default()).map_err(|err| {
+        match err {
+            LoadPdfError::Decryption(reason) => JsError::from(reason),
+            LoadPdfError::Invalid => JsError::from(err),
+        }
+    })
+}
 
 // Worker TypeScript libraries intentionally omit window-only constructors.
 #[wasm_bindgen(typescript_custom_section)]
@@ -42,8 +51,12 @@ fn check_size(device: &wgpu::Device, width: u32, height: u32) -> Result<(), JsEr
 #[wasm_bindgen]
 impl Viewer {
     /// Attach to a canvas, using its current backing dimensions in physical pixels.
-    pub async fn create(canvas: Canvas, bytes: Vec<u8>) -> Result<Viewer, JsError> {
-        let document = Document::new(bytes)?;
+    pub async fn create(
+        canvas: Canvas,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<Viewer, JsError> {
+        let document = document(bytes, password)?;
         // Acquiring a WebGPU context permanently selects the canvas's context
         // type. Keep it available to Canvas 2D if no GPU device can be opened.
         let instance = wgpu::Instance::default();
@@ -96,8 +109,8 @@ impl Viewer {
     }
 
     /// Replace the PDF, keeping the canvas, device and current zoom.
-    pub fn open(&mut self, bytes: Vec<u8>) -> Result<(), JsError> {
-        self.viewer.open(Document::new(bytes)?);
+    pub fn open(&mut self, bytes: Vec<u8>, password: Option<String>) -> Result<(), JsError> {
+        self.viewer.open(document(bytes, password)?);
         Ok(())
     }
 

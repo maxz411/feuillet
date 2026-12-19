@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 typedef struct FeuilletDocument FeuilletDocument;
@@ -6,6 +7,12 @@ typedef struct FeuilletSnapshot FeuilletSnapshot;
 // Input is copied. Use each document serially. Release each returned handle once.
 // Null handles return zero or null. Releasing a null handle is a no-op.
 FeuilletDocument *feuillet_open(const uint8_t *bytes, size_t length);
+// Pass UTF-8 bytes without a terminator, or NULL with length 0 for no password.
+// The password is borrowed for this call. A null document with password_required
+// set means a password is missing or incorrect. Other failures leave it clear.
+typedef struct { FeuilletDocument *document; bool password_required; } FeuilletOpenResult;
+FeuilletOpenResult feuillet_open_with_password(const uint8_t *bytes, size_t length,
+    const uint8_t *password, size_t password_length);
 void feuillet_close(FeuilletDocument *document);
 size_t feuillet_count(const FeuilletDocument *document);
 // Displayed size in PDF points after rotation. Invalid page or handle returns {0,0}.

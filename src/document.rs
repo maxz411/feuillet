@@ -15,8 +15,14 @@ pub struct Document {
 impl Document {
     /// Reads a PDF from its bytes.
     pub fn new(data: Vec<u8>) -> Result<Self, LoadPdfError> {
+        Self::new_with_password(data, "")
+    }
+
+    /// Opens a PDF using its password. A missing or incorrect password returns
+    /// `LoadPdfError::Decryption(DecryptionError::PasswordProtected)`.
+    pub fn new_with_password(data: Vec<u8>, password: &str) -> Result<Self, LoadPdfError> {
         Ok(Self {
-            pdf: std::sync::Arc::new(Pdf::new(data)?),
+            pdf: std::sync::Arc::new(Pdf::new_with_password(data, password)?),
             cache: Cache::default(),
         })
     }

@@ -2,6 +2,10 @@
 
 libfeuillet draws a scrolling column of PDF pages into a wgpu texture or a CPU pixel buffer. The host app controls input, frame scheduling and presentation. Rust, JavaScript and TypeScript hosts can use the same viewport operations.
 
+## Password-protected PDFs
+
+Use `Document::new_with_password(bytes, password)` in Rust or `feuillet_open_with_password` in [C](include/feuillet.h). A missing or incorrect password returns `LoadPdfError::Decryption(DecryptionError::PasswordProtected)` in Rust and sets `password_required` in C. The usual open functions still work for files that open without a password.
+
 ## JavaScript and TypeScript
 
 [Build and use the web module](web/README.md) for WebGPU, Canvas 2D and workers. The generated ES module, Wasm file and type declarations live together in `web/pkg`.
