@@ -16,22 +16,40 @@ pub struct TextLine {
     pub bounds: Rect,
 }
 
+/// What a host needs to decide whether to complement the text layer with OCR.
+#[derive(Debug, Default)]
+pub struct TextLayer {
+    pub lines: Vec<TextLine>,
+    /// Fraction of the page covered by image bounding boxes, capped at one.
+    /// Overlap is counted twice. Clipping paths and transparency are ignored.
+    pub image_fraction: f64,
+}
+
 impl Document {
     /// Lines in drawing order. Fonts without a Unicode mapping may yield no text.
     pub fn text_lines(&self, page: usize) -> Vec<TextLine> {
+        self.text_layer(page).lines
+    }
+
+    /// Text and image coverage in a single interpretation of the page.
+    pub fn text_layer(&self, page: usize) -> TextLayer {
         let bounds = self.page_size(page).to_rect();
         let mut device = TextDevice {
             bounds,
             ..Default::default()
         };
         interpret(&self.pdf.pages()[page], bounds, &mut device);
-        device.lines
+        TextLayer {
+            lines: device.lines,
+            image_fraction: device.image_fraction,
+        }
     }
 }
 
 #[derive(Default)]
 struct TextDevice {
     bounds: Rect,
+    image_fraction: f64,
     lines: Vec<TextLine>,
     origin: Point,
     direction: Vec2,
@@ -179,7 +197,18 @@ impl<'a> Device<'a> for TextDevice {
     }
 
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        // Hayro supplies pixel dimensions and placement before decoding the image.
+        let frame = Rect::new(0., 0., f64::from(image.width()), f64::from(image.height()));
+        let rect = props
+            .transform
+            .transform_rect_bbox(frame)
+            .intersect(self.bounds);
+        let fraction = rect.width() * rect.height() / (self.bounds.width() * self.bounds.height());
+        if fraction.is_finite() {
+            self.image_fraction = (self.image_fraction + fraction).min(1.);
+        }
+    }
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn pop_clip(&mut self) {}
     fn push_transparency_group(

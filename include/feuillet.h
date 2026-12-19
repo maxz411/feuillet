@@ -21,9 +21,15 @@ const uint8_t *feuillet_rgba(const FeuilletSnapshot *image);
 void feuillet_release(FeuilletSnapshot *image);
 // Text layer in drawing order, including invisible OCR. Synchronous, zero-based
 // page and normalized bounds as above. Copy bytes before returning from visit.
-// Do not close or reenter the document in visit. Returns the number of lines,
-// zero if unavailable. The UTF-8 text is not NUL-terminated.
+// Do not close or reenter the document in visit. The UTF-8 text is not NUL-terminated.
+// The result counts visited lines and estimates the image fraction of the page
+// (sum of image bounding boxes, capped at 1). Invalid arguments return {0,0}.
+typedef struct { size_t lines; double image_fraction; } FeuilletTextLayer;
 typedef void (*FeuilletLineVisitor)(void *context, const uint8_t *utf8, size_t length,
     double left, double top, double right, double bottom);
+// Returns the line count, zero if unavailable.
 size_t feuillet_text_lines(const FeuilletDocument *document, size_t page,
+    void *context, FeuilletLineVisitor visit);
+// Returns the line count and the estimated image fraction in one pass.
+FeuilletTextLayer feuillet_text_layer(const FeuilletDocument *document, size_t page,
     void *context, FeuilletLineVisitor visit);

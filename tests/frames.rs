@@ -394,3 +394,14 @@ fn text_spacing_and_raised_glyphs() {
         lines[0]
     );
 }
+
+#[test]
+fn detect_images_on_pages_with_text() {
+    let doc = from_content(
+        "BT /F 20 Tf 40 700 Td (Title) Tj ET q 612 0 0 812 -306 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID abc EI Q",
+    );
+    let layer = doc.text_layer(0);
+    assert_eq!(layer.lines[0].text, "Title");
+    assert!((layer.image_fraction - 0.5).abs() < 1e-6);
+    assert_eq!(doc.text_layer(1).image_fraction, 0.);
+}
