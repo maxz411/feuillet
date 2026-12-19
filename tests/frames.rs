@@ -363,7 +363,7 @@ fn text_layer_tracks_painted_and_invisible_runs() {
 #[test]
 fn text_spacing_and_raised_glyphs() {
     let doc = from_content(
-        "BT /F 10 Tf 2 Tc 40 700 Td (Heading with spaces) Tj 0 Tc 0 -30 Td (The word) Tj /F 6 Tf 3.3 Ts (1) Tj /F 10 Tf 0 Ts ( continues.) Tj 0 -30 Td 140 Tz (Wide text) Tj ET",
+        "BT /F 10 Tf 2 Tc 40 700 Td (Heading with spaces) Tj 0 Tc 0 -30 Td (The word) Tj /F 6 Tf 3.3 Ts (1) Tj /F 10 Tf 0 Ts ( continues.) Tj 0 -30 Td 140 Tz (Wide text) Tj 0 -30 Td 200 Tz (W) Tj (ide) Tj 0 -30 Td 100 Tz [(x) -300 (=) -300 (y)] TJ 0 -30 Td 2 Tc (Heading) Tj 0 -30 Td 200 Tz (Wi) Tj (de) Tj ET",
     );
     let lines = doc.text_lines(0);
     assert_eq!(
@@ -371,7 +371,15 @@ fn text_spacing_and_raised_glyphs() {
             .iter()
             .map(|line| line.text.as_str())
             .collect::<Vec<_>>(),
-        ["Heading with spaces", "The word1 continues.", "Wide text"]
+        [
+            "Heading with spaces",
+            "The word1 continues.",
+            "Wide text",
+            "Wide",
+            "x = y",
+            "Heading",
+            "Wide"
+        ]
     );
     let substituted = with_font(
         "BT /F 10 Tf 40 700 Td [(AAA) -230 (AAA)] TJ ET",

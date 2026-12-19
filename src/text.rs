@@ -51,35 +51,46 @@ fn width(glyph: &Glyph<'_>) -> f64 {
     .unwrap_or(UNITS_PER_EM * 0.5)
 }
 
-// Hayro stretches a substitute glyph's outline to match the PDF advance. The
-// advance already includes that correction. Use the font size unless the pen
-// positions confirm a horizontal scale applied to the text itself. Repeated
-// extra advance inside a run is tracking (Tc), not a space between each letter.
+// A substitute outline can be stretched to the PDF width, which advance_width
+// already includes. Prefer the scale confirmed by the pen. Without a second
+// origin, trust the glyph transform so single-letter Tj runs retain Tz and Tm.
 fn horizontal_metrics(run: &GlyphRun<'_, '_>) -> (f64, f64) {
     let glyphs = run.glyphs();
     let (x, y) = x_y_advances(&glyphs[0].transform());
-    if run.writing_mode() == WritingMode::Vertical || x.hypot() == 0. {
-        return (x.hypot(), 0.);
+    let scale = x.hypot();
+    if glyphs.len() < 2 || run.writing_mode() == WritingMode::Vertical || scale == 0. {
+        return (scale, 0.);
     }
     let axis = x.normalize();
     let unit = y.hypot();
-    let mut smallest = f64::INFINITY;
+    let mut uniform = true;
+    let mut extra = f64::INFINITY;
+    let mut scaled_extra = f64::INFINITY;
     for pair in glyphs.windows(2) {
         let delta = pair[1].transform().translation() - pair[0].transform().translation();
         let step = delta.dot(axis);
         let advance = width(&pair[0]);
-        let scale = x_y_advances(&pair[0].transform()).0.hypot();
-        if (step - scale * advance).abs() < unit * 5. {
-            return (scale, 0.);
+        let local = x_y_advances(&pair[0].transform()).0.hypot();
+        if (step - local * advance).abs() < unit * 5. {
+            return (local, 0.);
         }
-        smallest = smallest.min(step - unit * advance);
+        uniform &= (local - scale).abs() < unit * 0.001;
+        extra = extra.min(step - unit * advance);
+        scaled_extra = scaled_extra.min(step - scale * advance);
     }
-    let tracking = if glyphs.len() >= 3 && smallest.is_finite() {
-        smallest.max(0.)
+    let (scale, spacing) = if uniform && scaled_extra.abs() < extra.abs() {
+        (scale, scaled_extra)
+    } else {
+        (unit, extra)
+    };
+    // The run contains positions, not the original Tc or TJ operators. Treat
+    // small regular gaps as tracking, but keep word-sized gaps in spaced math.
+    let tracking = if spacing < scale * UNITS_PER_EM * 0.25 {
+        spacing.max(0.)
     } else {
         0.
     };
-    (unit, tracking)
+    (scale, tracking)
 }
 
 impl<'a> Device<'a> for TextDevice {
