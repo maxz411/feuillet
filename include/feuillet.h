@@ -33,3 +33,15 @@ size_t feuillet_text_lines(const FeuilletDocument *document, size_t page,
 // Returns the line count and the estimated image fraction in one pass.
 FeuilletTextLayer feuillet_text_layer(const FeuilletDocument *document, size_t page,
     void *context, FeuilletLineVisitor visit);
+// Text layout visits each line with its selectable glyphs. Both buffers are
+// borrowed for this callback only. Each [start, end) is a UTF-8 byte range in
+// the line, possibly covering several characters. Interword spaces have no box.
+// Bounds and return value follow feuillet_text_layer.
+typedef struct {
+    size_t start, end;
+    double left, top, right, bottom;
+} FeuilletGlyph;
+typedef void (*FeuilletLayoutVisitor)(void *context, const uint8_t *utf8, size_t length,
+    const FeuilletGlyph *glyphs, size_t count);
+FeuilletTextLayer feuillet_text_layout(const FeuilletDocument *document, size_t page,
+    void *context, FeuilletLayoutVisitor visit);

@@ -353,11 +353,34 @@ fn text_layer_tracks_painted_and_invisible_runs() {
             .collect::<Vec<_>>(),
         ["A line", "Outlined", "Scan"]
     );
+    assert_eq!(lines[0].glyphs.len(), 5);
+    assert_eq!(lines[0].glyphs[1].bytes, 2..3);
+    assert!(lines[0].glyphs[0].bounds.contains((41., 110.)));
     assert!(lines[0].bounds.contains((41., 110.)));
     assert!(lines[1].bounds.contains((42., 139.)));
     assert!(lines[2].bounds.contains((292., 568.)));
     assert!(lines[2].bounds.height() > lines[2].bounds.width());
+    assert!(lines[2].glyphs[0].bounds.y0 > lines[2].glyphs[1].bounds.y0);
     assert!(doc.text_lines(1).is_empty());
+}
+
+#[test]
+fn selectable_glyphs_preserve_utf8_offsets_and_spacing() {
+    let doc = with_font(
+        r"BT /F 18 Tf 40 700 Td (caf\351 au lait) Tj ET",
+        "",
+        "/BaseFont /Helvetica /Encoding /WinAnsiEncoding",
+    );
+    let lines = doc.text_lines(0);
+    let line = &lines[0];
+    let glyphs = &line.glyphs;
+    assert_eq!(&line.text[glyphs[3].bytes.clone()], "é");
+    assert_eq!(
+        &line.text[glyphs[3].bytes.start..glyphs[5].bytes.end],
+        "é au"
+    );
+    assert!(glyphs[3].bounds.x1 < glyphs[4].bounds.x0);
+    assert_eq!(glyphs.last().unwrap().bytes.end, line.text.len());
 }
 
 #[test]

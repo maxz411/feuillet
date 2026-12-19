@@ -8,10 +8,21 @@ use hayro_interpret::{
 };
 use vello::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 
+/// One non-space glyph. A ligature can represent several Unicode characters.
+#[derive(Debug)]
+pub struct TextGlyph {
+    /// Half-open UTF-8 byte range in the containing line's text.
+    pub bytes: std::ops::Range<usize>,
+    /// Approximate typographic bounds in displayed points from the top left.
+    pub bounds: Rect,
+}
+
 /// One line in the PDF text layer, including invisible text such as OCR.
 #[derive(Debug)]
 pub struct TextLine {
     pub text: String,
+    /// Glyphs in text order. Spaces between words are present only in the string.
+    pub glyphs: Vec<TextGlyph>,
     /// Approximate typographic bounds in displayed points from the top left.
     pub bounds: Rect,
 }
@@ -179,12 +190,21 @@ impl<'a> Device<'a> for TextDevice {
                 if self.space || gap > em * 0.16 {
                     line.text.push(' ');
                 }
+                let start = line.text.len();
                 line.text.push_str(text);
+                line.glyphs.push(TextGlyph {
+                    bytes: start..line.text.len(),
+                    bounds,
+                });
                 line.bounds = line.bounds.union(bounds);
                 self.line_em = self.line_em.max(em);
             } else {
                 self.lines.push(TextLine {
                     text: text.into(),
+                    glyphs: vec![TextGlyph {
+                        bytes: 0..text.len(),
+                        bounds,
+                    }],
                     bounds,
                 });
                 self.line_em = em;
