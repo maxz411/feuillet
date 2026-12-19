@@ -1,13 +1,13 @@
-# Feuillet
+# libfeuillet
 
-Feuillet draws a scrolling column of PDF pages into a wgpu texture or a CPU pixel buffer. The host app controls input, frame scheduling and presentation. Rust, JavaScript and TypeScript hosts can use the same viewport operations.
+libfeuillet draws a scrolling column of PDF pages into a wgpu texture or a CPU pixel buffer. The host app controls input, frame scheduling and presentation. Rust, JavaScript and TypeScript hosts can use the same viewport operations.
 
 ## JavaScript and TypeScript
 
 [Build and use the web module](web/README.md) for WebGPU, Canvas 2D and workers. The generated ES module, Wasm file and type declarations live together in `web/pkg`.
 
 ```js
-import init, { Viewer } from "./pkg/feuillet.js";
+import init, { Viewer } from "./pkg/libfeuillet.js";
 
 await init();
 const canvas = document.querySelector("canvas");
@@ -28,11 +28,11 @@ For software rendering, construct `new CpuViewer(bytes)`, set the size in physic
 
 ```toml
 [dependencies]
-feuillet = { git = "https://github.com/maxz411/feuillet" }
+libfeuillet = { git = "https://github.com/maxz411/libfeuillet" }
 wgpu = "30"
 ```
 
-Feuillet re-exports wgpu, kurbo and Vello. The native host chooses the wgpu backends. The GPU path needs compute support for complex pages. Software rendering runs without an adapter.
+The package provides the `feuillet` crate, which re-exports wgpu, kurbo and Vello. The native host chooses the wgpu backends. The GPU path needs compute support for complex pages. Software rendering runs without an adapter.
 
 ```rust
 use feuillet::{CpuViewer, Document, Viewer, wgpu};
@@ -65,7 +65,7 @@ Both viewers have `open(document)`, `go_to(index)`, `page()` and `page_count()`.
 
 ## Frame fidelity
 
-[Hayro](https://github.com/LaurenzV/hayro) interprets the PDF. Feuillet keeps page instructions in points and fits supported upright glyphs to the requested pixel size on the first frame of every zoom. Baselines snap to whole rows. Horizontal positions retain their fractional values. Antialiasing uses grayscale coverage.
+[Hayro](https://github.com/LaurenzV/hayro) interprets the PDF. libfeuillet keeps page instructions in points and fits supported upright glyphs to the requested pixel size on the first frame of every zoom. Baselines snap to whole rows. Horizontal positions retain their fractional values. Antialiasing uses grayscale coverage.
 
 For solid paths and text, [Vello](https://github.com/linebender/vello) computes analytic edge coverage in horizontal bands. Native builds process the bands in parallel. The GPU composites runs of coverage in paint order, and the CPU can blend them directly into memory. Vertical scrolling reuses bands at matching document coordinates and pixel scale. Stationary frames reuse the completed output. A zoom invalidates every old band.
 

@@ -1,5 +1,5 @@
 {
-  "name": "feuillet-web-tests",
+  "name": "libfeuillet-web-tests",
   "private": true,
   "type": "module",
   "scripts": {

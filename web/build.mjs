@@ -16,7 +16,7 @@ function run(cmd, ...args) {
 }
 
 run("cargo", "build", "--locked", "--release", "--lib", "--target", target);
-run("wasm-bindgen", "--target", "web", "--out-dir", "pkg",
+run("wasm-bindgen", "--target", "web", "--out-dir", "pkg", "--out-name", crate.name,
   join(directory, target, "release", "feuillet.wasm"));
 
 const pkg = {
@@ -24,8 +24,8 @@ const pkg = {
   version: crate.version,
   license: crate.license,
   type: "module",
-  main: "./feuillet.js",
-  types: "./feuillet.d.ts",
+  main: "./libfeuillet.js",
+  types: "./libfeuillet.d.ts",
 };
 writeFileSync(join(cwd, "pkg/package.json"), JSON.stringify(pkg, null, 2) + "\n");
 for (const file of ["LICENSE-MIT", "LICENSE-APACHE"]) {

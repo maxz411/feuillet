@@ -1,5 +1,5 @@
 // Type-check the generated bindings with only the browser's standard library.
-import { CpuViewer, Viewer } from "./pkg/feuillet.js";
+import { CpuViewer, Viewer } from "./pkg/libfeuillet.js";
 
 declare const pdf: Uint8Array;
 const canvas = document.createElement("canvas");
