@@ -1,5 +1,8 @@
 //! C entry points for native hosts. Handles and buffers must satisfy include/feuillet.h.
-use crate::{Document, Snapshot, kurbo::Rect};
+use crate::{
+    Document, Snapshot, TextLine,
+    kurbo::{Rect, Size},
+};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::null_mut,
@@ -135,8 +138,73 @@ extern "C" fn feuillet_text_layer(
     context: *mut std::ffi::c_void,
     visit: Option<LineVisitor>,
 ) -> FeuilletTextLayer {
+    let Some(visit) = visit else {
+        return FeuilletTextLayer::default();
+    };
+    visit_lines(doc, page, |line, size| {
+        let b = line.bounds;
+        visit(
+            context,
+            line.text.as_ptr(),
+            line.text.len(),
+            b.x0 / size.width,
+            b.y0 / size.height,
+            b.x1 / size.width,
+            b.y1 / size.height,
+        );
+    })
+}
+
+#[repr(C)]
+struct FeuilletGlyph {
+    start: usize,
+    end: usize,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+type LayoutVisitor =
+    extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *const FeuilletGlyph, usize);
+
+#[unsafe(no_mangle)]
+extern "C" fn feuillet_text_layout(
+    doc: Option<&Document>,
+    page: usize,
+    context: *mut std::ffi::c_void,
+    visit: Option<LayoutVisitor>,
+) -> FeuilletTextLayer {
+    let Some(visit) = visit else {
+        return FeuilletTextLayer::default();
+    };
+    let mut glyphs = Vec::new();
+    visit_lines(doc, page, |line, size| {
+        glyphs.clear();
+        glyphs.extend(line.glyphs.iter().map(|glyph| FeuilletGlyph {
+            start: glyph.bytes.start,
+            end: glyph.bytes.end,
+            left: glyph.bounds.x0 / size.width,
+            top: glyph.bounds.y0 / size.height,
+            right: glyph.bounds.x1 / size.width,
+            bottom: glyph.bounds.y1 / size.height,
+        }));
+        visit(
+            context,
+            line.text.as_ptr(),
+            line.text.len(),
+            glyphs.as_ptr(),
+            glyphs.len(),
+        );
+    })
+}
+
+fn visit_lines(
+    doc: Option<&Document>,
+    page: usize,
+    mut visit: impl FnMut(&TextLine, Size),
+) -> FeuilletTextLayer {
     catch_unwind(AssertUnwindSafe(|| {
-        let visit = visit?;
         let doc = doc.filter(|doc| page < doc.page_count())?;
         let size = doc.page_size(page);
         if !size.is_finite() || size.width <= 0. || size.height <= 0. {
@@ -144,16 +212,7 @@ extern "C" fn feuillet_text_layer(
         }
         let layer = doc.text_layer(page);
         for line in &layer.lines {
-            let b = line.bounds;
-            visit(
-                context,
-                line.text.as_ptr(),
-                line.text.len(),
-                b.x0 / size.width,
-                b.y0 / size.height,
-                b.x1 / size.width,
-                b.y1 / size.height,
-            );
+            visit(line, size);
         }
         Some(FeuilletTextLayer {
             lines: layer.lines.len(),
