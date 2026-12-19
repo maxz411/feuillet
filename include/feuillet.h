@@ -27,9 +27,9 @@ void feuillet_release(FeuilletSnapshot *image);
 typedef struct { size_t lines; double image_fraction; } FeuilletTextLayer;
 typedef void (*FeuilletLineVisitor)(void *context, const uint8_t *utf8, size_t length,
     double left, double top, double right, double bottom);
-// Use feuillet_text_lines for just the line count and text, or feuillet_text_layer
-// to also get the image fraction in the same pass.
+// Returns the line count, zero if unavailable.
 size_t feuillet_text_lines(const FeuilletDocument *document, size_t page,
     void *context, FeuilletLineVisitor visit);
+// Returns the line count and the estimated image fraction in one pass.
 FeuilletTextLayer feuillet_text_layer(const FeuilletDocument *document, size_t page,
     void *context, FeuilletLineVisitor visit);
